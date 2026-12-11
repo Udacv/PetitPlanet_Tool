@@ -23,7 +23,7 @@ from app.state import StateMachine
 from app.store import Store
 from app.tray import Tray
 from app.vision.ocr import Ocr
-from app.vision.perceive import match_recipe, perceive
+from app.vision.perceive import match_recipe, match_recipe_any, perceive
 from app.web import create_app
 
 HOTKEY_EDIT, HOTKEY_TOGGLE = 1, 2
@@ -176,6 +176,13 @@ class Assistant:
                 self.ctx["current_recipe_id"] = show["id"]
             if show is None and snap.mastered is False and snap.dish_raw and not snap.recipe:
                 self._save_debug(frame)
+        elif state == "COOKING_DETAIL":
+            match_recipe_any(snap, self.pool_by_tier)
+            show = snap.recipe
+            if show:
+                self.ctx["current_recipe_id"] = show["id"]
+            if show is None and snap.dish_raw:
+                self._save_debug(frame, "detail_title")
         else:
             self.ctx["current_recipe_id"] = None
             show = None
@@ -191,6 +198,7 @@ class Assistant:
             "dish": snap.recipe["name"] if snap.recipe else None,
             "dish_raw": snap.dish_raw, "mastered": snap.mastered,
             "free_raw": snap.free_raw, "interact_raw": snap.interact_raw,
+            "detail_label": snap.detail_label_raw,
             "errors": snap.errors,
         })
         del ring[:-50]
@@ -217,7 +225,7 @@ class Assistant:
             self.tray.notify(f"知识库已重载：{n} 条")
 
     # ---------- 调试图（带上限与 UID 打码） ----------
-    def _save_debug(self, frame):
+    def _save_debug(self, frame, roi_name="dish_name"):
         if self.cfg.get("privacy_mode"):
             return
         debug_dir = self.data_dir / "debug"
@@ -227,7 +235,7 @@ class Assistant:
             pngs.pop(0).unlink()
         import cv2
         from app.vision import roi as roi_mod
-        img = roi_mod.crop_bgr(frame, "dish_name")
+        img = roi_mod.crop_bgr(frame, roi_name)
         cv2.imwrite(str(debug_dir / f"{time.strftime('%Y%m%d_%H%M%S')}_dish.png"), img)
 
     # ---------- 启动 / 退出 ----------

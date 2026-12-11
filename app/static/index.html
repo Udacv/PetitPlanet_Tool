@@ -143,7 +143,7 @@ a { color:var(--blue); }
 <script>
 const $ = s => document.querySelector(s);
 let stateCache = null, recipesCache = [], curEditId = null, tierFilter = "", searchText = "";
-const STATUS = { IDLE:"待机", COOKING_UI:"烹饪界面", FERT_UI:"配肥界面" };
+const STATUS = { IDLE:"待机", COOKING_UI:"烹饪界面", FERT_UI:"配肥界面", COOKING_DETAIL:"菜品详情" };
 const fmtDur = s => { s=Math.max(0,Math.round(s)); const h=Math.floor(s/3600), m=Math.floor(s%3600/60);
   return h ? `${h}小时${m}分钟` : `${m}分钟`; };
 const fmtTime = ts => ts ? new Date(ts*1000).toLocaleTimeString("zh-CN",{hour12:false}) : "-";
@@ -164,7 +164,7 @@ function renderHeader() {
   const s = stateCache;
   const badge = $("#badge");
   badge.textContent = STATUS[s.state] || s.state;
-  badge.className = "badge " + (s.state==="IDLE"?"idle":s.state==="COOKING_UI"?"cook":"fert");
+  badge.className = "badge " + (s.state==="IDLE"?"idle":s.state.startsWith("COOKING")?"cook":"fert");
   if (s.paused) { badge.textContent += " · 已暂停"; badge.classList.add("paused"); }
   $("#fg").textContent = s.foreground && s.foreground.title ? `前台：${s.foreground.title}` : "未检测到游戏窗口";
   $("#warn").textContent = s.clock_suspect ? "⚠ 系统时间异常，建议回游戏核对倒计时" : "";

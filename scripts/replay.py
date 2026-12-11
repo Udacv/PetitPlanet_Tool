@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from app.vision.ocr import Ocr
-from app.vision.perceive import Snap, match_recipe, perceive
+from app.vision.perceive import Snap, match_recipe, match_recipe_any, perceive
 
 CASES = [
     ("烹饪台.png", dict(state="IDLE", interact="烹饪")),
@@ -27,6 +27,7 @@ CASES = [
     ("配肥过程.png", dict(state="FERT_UI", duration_s=24000, button="开始配肥")),
     ("配肥结束.png", dict(state="IDLE", interact="重新配肥",
                           fermenting=True, remaining_s=23940)),
+    ("详情.png", dict(state="COOKING_DETAIL", dish="握鱼大手卷")),
 ]
 
 
@@ -55,7 +56,10 @@ def main():
     for fname, exp in CASES:
         frame = load_png(shots_dir / fname)
         snap: Snap = perceive(ocr, frame, read_world_label=True)
-        match_recipe(snap, pool_by_tier)
+        if snap.desired_state() == "COOKING_DETAIL":
+            match_recipe_any(snap, pool_by_tier)
+        else:
+            match_recipe(snap, pool_by_tier)
         got_dish = snap.recipe["name"] if snap.recipe else None
         checks = [
             ("state", snap.desired_state(), exp["state"]),

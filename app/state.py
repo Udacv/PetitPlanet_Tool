@@ -1,5 +1,5 @@
 """状态机 + 双帧防抖。"""
-IDLE, COOKING_UI, FERT_UI = "IDLE", "COOKING_UI", "FERT_UI"
+IDLE, COOKING_UI, FERT_UI, COOKING_DETAIL = "IDLE", "COOKING_UI", "FERT_UI", "COOKING_DETAIL"
 
 
 class StateMachine:

@@ -7,17 +7,18 @@ from .match import match_dish, norm, parse_duration, parse_tab
 
 class Snap:
     __slots__ = (
-        "ts", "in_cooking", "in_fert", "tier", "tier_done", "tier_total",
+        "ts", "in_cooking", "in_fert", "in_detail", "tier", "tier_done", "tier_total",
         "dish_raw", "recipe", "match_method", "mastered", "slots_raw", "slots_locked",
         "fert_duration_s", "fert_duration_raw", "fert_quantity_raw", "fert_button_raw",
         "interact_raw", "free_raw", "world_label_raw", "world_fermenting",
-        "world_remaining_s", "errors",
+        "world_remaining_s", "detail_label_raw", "errors",
     )
 
     def __init__(self, ts):
         self.ts = ts
         self.in_cooking = False
         self.in_fert = False
+        self.in_detail = False
         self.tier = None
         self.tier_done = None
         self.tier_total = None
@@ -36,6 +37,7 @@ class Snap:
         self.world_label_raw = ""
         self.world_fermenting = False
         self.world_remaining_s = None
+        self.detail_label_raw = ""
         self.errors = []
 
     def desired_state(self):
@@ -43,6 +45,8 @@ class Snap:
             return "COOKING_UI"
         if self.in_fert:
             return "FERT_UI"
+        if self.in_detail:
+            return "COOKING_DETAIL"
         return "IDLE"
 
     def as_dict(self):
@@ -108,7 +112,14 @@ def perceive(ocr, frame, read_world_label=False) -> Snap:
         snap.fert_quantity_raw = _join(_read(ocr, frame, "fert_quantity"))
         snap.fert_button_raw = _join(_read(ocr, frame, "fert_button"))
     else:
-        snap.interact_raw = _join(_read(ocr, frame, "interact_hint"))
+        snap.detail_label_raw = _join(_read(ocr, frame, "detail_label"))
+        if "探索菜肴" in norm(snap.detail_label_raw):
+            title_raw = _join(_read(ocr, frame, "detail_title"))
+            snap.dish_raw = title_raw
+            if title_raw:
+                snap.in_detail = True
+        if not snap.in_detail:
+            snap.interact_raw = _join(_read(ocr, frame, "interact_hint"))
 
     if read_world_label:
         label_text = _join(_read(ocr, frame, "world_label"))
@@ -124,6 +135,17 @@ def match_recipe(snap: Snap, pool_by_tier: dict):
     if not snap.tier or not snap.dish_raw:
         return None
     pool = pool_by_tier.get(snap.tier) or []
+    hit = match_dish(snap.dish_raw, pool)
+    if hit:
+        snap.recipe, snap.match_method = hit
+    return snap.recipe
+
+
+def match_recipe_any(snap: Snap, pool_by_tier: dict):
+    """详情界面没有难度页签，跨全部难度匹配菜名。"""
+    if not snap.dish_raw:
+        return None
+    pool = [r for tier_pool in pool_by_tier.values() for r in tier_pool]
     hit = match_dish(snap.dish_raw, pool)
     if hit:
         snap.recipe, snap.match_method = hit

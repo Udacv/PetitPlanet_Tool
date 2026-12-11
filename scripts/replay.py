@@ -107,35 +107,81 @@ def main():
 
 
 def check_autoeat(shots_dir: Path, ocr: Ocr) -> int:
-    """自动吃饭离线验证：真实截图 + 伪按键函数，绝不发送真实按键。"""
+    """自动吃饭离线验证：真实截图 + 伪按键/伪时钟，绝不发送真实按键。"""
     if not (shots_dir / "力量.png").exists() or not (shots_dir / "力量0.png").exists():
         print("跳过自动吃饭用例（缺少 力量.png / 力量0.png）")
         return 0
     pressed = []
-    autoeat_mod.send_z = lambda: pressed.append(1)
+    records = []
+
+    class FakeTime:
+        t = 1000.0
+
+        def time(self):
+            FakeTime.t += 0.5
+            return FakeTime.t
+
+        def sleep(self, _s):
+            pass
 
     class StubStore:
         def add_observation(self, k, v):
-            pass
+            records.append((k, v))
 
-    eat = AutoEat(ocr, store=StubStore(), enabled=lambda: True, frames=3, cooldown_s=0.1)
+    autoeat_mod.time = FakeTime()
+    autoeat_mod.send_z = lambda: pressed.append(1) or True
+    ok = True
+
+    # 1) 力量4饭7：不按键
+    eat = AutoEat(ocr, store=StubStore(), enabled=lambda: True, frames=3, cooldown_s=5.0)
     for _ in range(4):
         eat.tick(load_png(shots_dir / "力量.png"), "IDLE")
-    ok = not pressed and eat.last_strength_raw == "4" and eat.last_meal_raw == "7"
-    if not ok:
-        print(f"    ✗ 力量4饭7误按: strength={eat.last_strength_raw!r} meal={eat.last_meal_raw!r} pressed={len(pressed)}")
-    eat._last_press = 0.0
-    for _ in range(6):
+    if pressed or eat.last_strength_raw != "4" or eat.last_meal_raw != "7":
+        ok = False
+        print(f"    ✗ 力量4饭7误按: s={eat.last_strength_raw!r} m={eat.last_meal_raw!r} pressed={len(pressed)}")
+
+    # 2) 力量0饭6：武装 3 帧 + 2.5s 兜底按 Z，随后读到力量4 → 验证成功
+    for _ in range(8):
         eat.tick(load_png(shots_dir / "力量0.png"), "IDLE")
-    ok = ok and len(pressed) == 1
     if len(pressed) != 1:
-        print(f"    ✗ 力量0饭6按键次数: pressed={len(pressed)}")
+        ok = False
+        print(f"    ✗ 力量0兜底应按1次: pressed={len(pressed)}")
+    eat.tick(load_png(shots_dir / "力量.png"), "IDLE")
+    if not any("验证成功" in v for _, v in records):
+        ok = False
+        print(f"    ✗ 未记录验证成功: {records}")
+
+    # 3) 力量0 持续：验证窗口 2s 内仍 0 → 记失败 → 冷却 5s 后自动重试再按
+    pressed2 = []
+    rec2 = []
+
+    class StubStore2:
+        def add_observation(self, k, v):
+            rec2.append((k, v))
+
+    autoeat_mod.send_z = lambda: pressed2.append(1) or True
+    eat2 = AutoEat(ocr, store=StubStore2(), enabled=lambda: True, frames=3, cooldown_s=5.0)
+    for _ in range(8):
+        eat2.tick(load_png(shots_dir / "力量0.png"), "IDLE")   # 兜底按第 1 次
     for _ in range(4):
-        eat.tick(load_png(shots_dir / "烹饪台.png"), "IDLE")
-    ok = ok and eat.last_strength_raw == "" and eat.last_meal_raw == ""
-    if not ok:
-        print(f"    ✗ 无力量UI误读: strength={eat.last_strength_raw!r} meal={eat.last_meal_raw!r}")
-    print(f"[{'PASS' if ok else 'FAIL'}] 自动吃饭离线（力量4/7不按，力量0/6按1次，烹饪台不读）")
+        eat2.tick(load_png(shots_dir / "力量0.png"), "IDLE")   # 验证窗口 2s 仍 0 → 失败标记
+    for _ in range(13):
+        eat2.tick(load_png(shots_dir / "力量0.png"), "IDLE")   # 冷却+武装+兜底 → 第 2 次
+    if len(pressed2) != 2:
+        ok = False
+        print(f"    ✗ 验证失败后未重试: pressed={len(pressed2)} rec={rec2}")
+    if not any("验证未恢复" in v for _, v in rec2):
+        ok = False
+        print(f"    ✗ 未记录验证失败: {rec2}")
+
+    # 4) 烹饪台画面：不读力量/饭
+    for _ in range(3):
+        eat2.tick(load_png(shots_dir / "烹饪台.png"), "IDLE")
+    if eat2.last_strength_raw != "" or eat2.last_meal_raw != "":
+        ok = False
+        print(f"    ✗ 无力量UI误读: s={eat2.last_strength_raw!r} m={eat2.last_meal_raw!r}")
+
+    print(f"[{'PASS' if ok else 'FAIL'}] 自动吃饭离线（不误按/兜底按/验证重试/无UI不读）")
     return 0 if ok else 1
 
 

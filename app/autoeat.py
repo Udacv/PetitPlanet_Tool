@@ -67,6 +67,9 @@ class AutoEat:
         self.frames = frames
         self._zero_streak = 0
         self._last_press = 0.0
+        self._armed_at = None
+        self._armed_meal = None
+        self._verify_at = None
         self.last_strength_raw = ""
         self.last_meal_raw = ""
         self.last_press_at = None
@@ -95,27 +98,59 @@ class AutoEat:
         self.last_meal_raw = ""
         if not self._enabled() or state != "IDLE":
             self._zero_streak = 0
+            self._armed_at = None
+            self._verify_at = None
             return False
         now = time.time()
-        if now - self._last_press < self.cooldown_s:
-            return False
         self.last_strength_raw = self._read_strength(frame)
         self.last_meal_raw = self._read_meal(frame)
         strength = self._parse_int(self.last_strength_raw)
         meal = self._parse_int(self.last_meal_raw)
-        if strength == 0 and meal is not None and meal > 0:
-            self._zero_streak += 1
-            if self._zero_streak >= self.frames:
-                self._zero_streak = 0
-                self._last_press = now
-                self.last_press_at = now
-                sent = send_z()
+
+        # 按 Z 后的验证窗口：力量恢复即成功；2 秒后仍为 0 则等冷却完重试
+        if self._verify_at is not None:
+            if strength is not None and strength > 0:
+                self._verify_at = None
+                self.store.add_observation("auto_eat", f"验证成功：力量恢复到 {strength}")
+                return True
+            if now - self._verify_at >= 2.0:
+                self._verify_at = None
                 self.store.add_observation(
                     "auto_eat",
-                    f"力量归零 饭x{meal} 已按Z" if sent else f"力量归零 饭x{meal} 按Z失败")
-                if sent and self.notify:
-                    self.notify("自动吃饭：力量归零，已按 Z")
-                return True
-        else:
+                    f"验证未恢复：读数 {self.last_strength_raw!r}，冷却后重试")
+            return False
+
+        if now - self._last_press < self.cooldown_s:
+            return False
+
+        if strength == 0 and meal is not None and meal > 0:
+            self._zero_streak += 1
+            if self._zero_streak >= self.frames and self._armed_at is None:
+                self._armed_at = now
+                self._armed_meal = meal
+        elif strength is not None:
+            # 读到非 0 数字：力量恢复，取消武装；读空(力量条消失)则保留
             self._zero_streak = 0
+            self._armed_at = None
+        if self._armed_at is not None:
+            # 动作有后摇：刚归 0 时按 Z 无效。等力量条消失(动作结束)1 秒，
+            # 或力量持续显示 0 超 2.5 秒兜底，再按
+            if strength is None and now - self._armed_at >= 1.0:
+                return self._press(now, self._armed_meal)
+            if now - self._armed_at >= 2.5:
+                return self._press(now, self._armed_meal)
         return False
+
+    def _press(self, now, meal):
+        self._armed_at = None
+        self._zero_streak = 0
+        self._last_press = now
+        self.last_press_at = now
+        self._verify_at = now
+        sent = send_z()
+        self.store.add_observation(
+            "auto_eat",
+            f"力量归零 饭x{meal} 已按Z" if sent else f"力量归零 饭x{meal} 按Z失败")
+        if sent and self.notify:
+            self.notify("自动吃饭：力量归零，已按 Z")
+        return True

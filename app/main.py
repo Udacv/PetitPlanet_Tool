@@ -171,15 +171,9 @@ class Assistant:
 
         if state == "COOKING_UI":
             match_recipe(snap, self.pool_by_tier)
-            show = None
-            if snap.mastered is False and snap.recipe:
-                if snap.slots_locked is False:
-                    self.store.add_observation(
-                        "slot_conflict",
-                        f"{snap.recipe['name']}: 按钮=探索菜肴 但槽位无?号，抑制提示")
-                else:
-                    show = snap.recipe
-                    self.ctx["current_recipe_id"] = snap.recipe["id"]
+            show = snap.recipe if (snap.mastered is False and snap.recipe) else None
+            if show:
+                self.ctx["current_recipe_id"] = show["id"]
             if show is None and snap.mastered is False and snap.dish_raw and not snap.recipe:
                 self._save_debug(frame)
         else:

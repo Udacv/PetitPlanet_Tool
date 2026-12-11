@@ -1,0 +1,105 @@
+"""自动吃饭：力量归零且有饭时模拟按一次 Z（项目唯一授权的模拟输入）。
+
+触发条件（全部满足）：
+- 用户已开启该功能（网页设置，默认关）
+- 状态机处于 IDLE（世界内，非菜单）
+- 连续多帧力量数字为 0 且饭量徽章 > 0
+- 距上次按键超过冷却时间
+游戏非前台时主循环不会走到这里（capture.paused 门控），不会误按到别的窗口。
+"""
+import ctypes
+import re
+import time
+from ctypes import wintypes
+
+from .vision import roi as roi_mod
+
+VK_Z = 0x5A
+KEYEVENTF_KEYUP = 0x0002
+_DIGIT_RE = re.compile(r"\d+")
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", wintypes.WORD),
+                ("wScan", wintypes.WORD),
+                ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD),
+                ("dwExtraInfo", ctypes.c_void_p)]
+
+
+class _INPUT(ctypes.Structure):
+    class _U(ctypes.Union):
+        _fields_ = [("ki", _KEYBDINPUT), ("pad", ctypes.c_byte * 24)]
+    _anonymous_ = ("u",)
+    _fields_ = [("type", wintypes.DWORD), ("u", _U)]
+
+
+def send_z():
+    user32 = ctypes.windll.user32
+    down = _INPUT(type=1, ki=_KEYBDINPUT(VK_Z, 0, 0, 0, None))
+    up = _INPUT(type=1, ki=_KEYBDINPUT(VK_Z, 0, KEYEVENTF_KEYUP, 0, None))
+    user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(_INPUT))
+    time.sleep(0.03)
+    user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(_INPUT))
+
+
+class AutoEat:
+    def __init__(self, ocr, store, enabled, notify=None, cooldown_s=5.0, frames=3):
+        self.ocr = ocr
+        self.store = store
+        self._enabled = enabled
+        self.notify = notify
+        self.cooldown_s = cooldown_s
+        self.frames = frames
+        self._zero_streak = 0
+        self._last_press = 0.0
+        self.last_strength_raw = ""
+        self.last_meal_raw = ""
+        self.last_press_at = None
+
+    def _read_strength(self, frame):
+        key = roi_mod.roi_hash(frame, "strength_num")
+        crop = roi_mod.crop_bgr(frame, "strength_num")
+        return " ".join(t for _, t in self.ocr.read(crop, key))
+
+    def _read_meal(self, frame):
+        crop = roi_mod.crop(frame, "meal_count")
+        white = crop[..., :3].min(axis=2) > 200
+        if white.mean() < 0.004:
+            return ""
+        key = roi_mod.roi_hash(frame, "meal_count")
+        bgr = crop[..., :3][..., ::-1]
+        return " ".join(t for _, t in self.ocr.read_rec(bgr, key))
+
+    @staticmethod
+    def _parse_int(text):
+        m = _DIGIT_RE.search(text or "")
+        return int(m.group()) if m else None
+
+    def tick(self, frame, state):
+        self.last_strength_raw = ""
+        self.last_meal_raw = ""
+        if not self._enabled() or state != "IDLE":
+            self._zero_streak = 0
+            return False
+        now = time.time()
+        if now - self._last_press < self.cooldown_s:
+            return False
+        self.last_strength_raw = self._read_strength(frame)
+        self.last_meal_raw = self._read_meal(frame)
+        strength = self._parse_int(self.last_strength_raw)
+        meal = self._parse_int(self.last_meal_raw)
+        if strength == 0 and meal is not None and meal > 0:
+            self._zero_streak += 1
+            if self._zero_streak >= self.frames:
+                self._zero_streak = 0
+                self._last_press = now
+                self.last_press_at = now
+                send_z()
+                self.store.add_observation("auto_eat", f"力量归零 饭x{meal} 已按Z")
+                if self.notify:
+                    self.notify("自动吃饭：力量归零，已按 Z")
+                return True
+        else:
+            self._zero_streak = 0
+        return False

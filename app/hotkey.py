@@ -1,4 +1,5 @@
 """全局热键（RegisterHotKey，非键盘钩子）。"""
+import pywintypes
 import win32con
 import win32gui
 
@@ -26,7 +27,11 @@ class Hotkeys:
 
     def register(self, hid, combo) -> bool:
         mods, vk = parse_combo(combo)
-        ok = win32gui.RegisterHotKey(self.hwnd, hid, mods | win32con.MOD_NOREPEAT, vk)
+        try:
+            ok = win32gui.RegisterHotKey(self.hwnd, hid, mods | win32con.MOD_NOREPEAT, vk)
+        except pywintypes.error:
+            # 1409 已被占用 / 1408 窗口无效等：不致命，热键降级为不可用
+            return False
         if ok:
             self.ids[hid] = combo
         return bool(ok)

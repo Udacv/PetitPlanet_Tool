@@ -52,6 +52,7 @@ a { color:var(--blue); }
   <span id="badge" class="badge">-</span>
   <span id="fg" style="color:var(--dim)"></span>
   <span id="warn" class="warn"></span>
+  <span id="eatInfo" style="color:var(--dim)"></span>
   <span id="ocrInfo" style="color:var(--dim)"></span>
   <span style="flex:1"></span>
   <button id="btnPause">暂停识别</button>
@@ -105,6 +106,7 @@ a { color:var(--blue); }
       <div><label>游戏窗口标题关键字（空=只按分辨率判断）</label><input id="setTitle"></div>
     </div>
     <label><input type="checkbox" id="setPrivacy"> 隐私模式（不落任何调试图）</label>
+    <label><input type="checkbox" id="setAutoEat"> 自动吃饭（力量归零且有饭时自动按 Z，仅游戏前台生效）</label>
     <div class="mt"><button id="btnSaveSettings">保存设置（热键/标题重启后生效）</button>
     <button id="btnPreviewOff" onclick="preview(null)">关闭预览浮层</button></div>
     <hr style="border-color:var(--line); margin:16px 0">
@@ -169,6 +171,11 @@ function renderHeader() {
   $("#fg").textContent = s.foreground && s.foreground.title ? `前台：${s.foreground.title}` : "未检测到游戏窗口";
   $("#warn").textContent = s.clock_suspect ? "⚠ 系统时间异常，建议回游戏核对倒计时" : "";
   $("#ocrInfo").textContent = s.ocr ? `OCR缓存 ${s.ocr.cache_entries}` : "";
+  const ae = s.auto_eat || {};
+  $("#eatInfo").textContent = ae.enabled
+    ? `自动吃饭：力量=${ae.strength||"-"} 饭=${ae.meal||"-"}` +
+      (ae.last_press ? ` 上次按Z ${fmtTime(ae.last_press)}` : "")
+    : "";
 }
 function renderFerments() {
   if (!stateCache) return;
@@ -264,6 +271,7 @@ async function loadSettings() {
   $("#setLead").value = (s.notify_lead_s||0)/60;
   $("#setTitle").value = s.game_title_keyword || "星布谷地";
   $("#setPrivacy").checked = !!s.privacy_mode;
+  $("#setAutoEat").checked = !!s.auto_eat;
 }
 async function saveSettings() {
   await api("/api/settings", { method:"PUT", headers:{"Content-Type":"application/json"},
@@ -273,8 +281,8 @@ async function saveSettings() {
                     +$("#setOx").value + +$("#setOw").value,
                     +$("#setOy").value + +$("#setOh").value],
       notify_lead_s: (+$("#setLead").value)*60, game_title_keyword:$("#setTitle").value,
-      privacy_mode:$("#setPrivacy").checked })});
-  alert("已保存。浮层位置即时生效；热键、窗口标题关键字重启后生效。");
+      privacy_mode:$("#setPrivacy").checked, auto_eat:$("#setAutoEat").checked })});
+  alert("已保存。自动吃饭、浮层位置即时生效；热键、窗口标题关键字重启后生效。");
 }
 async function importYaml() {
   const yaml = $("#importText").value.trim();

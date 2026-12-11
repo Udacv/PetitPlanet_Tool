@@ -34,3 +34,16 @@ class Ocr:
 
     def stats(self):
         return {"cache_entries": len(self._cache)}
+
+    def read_rec(self, bgr: np.ndarray, cache_key=None):
+        """整图单行识别（跳过检测器），返回 [(conf, text)]。
+        适用于单个小数字徽章——检测器对该类小目标不稳定，识别器直读反而可靠。"""
+        if cache_key is not None:
+            hit = self._cache.get(cache_key)
+            if hit is not None:
+                return hit
+        result, _ = self._get_engine()(bgr, use_det=False, use_cls=False)
+        out = [(float(s), str(t)) for t, s in (result or [])]
+        if cache_key is not None:
+            self._cache[cache_key] = out
+        return out

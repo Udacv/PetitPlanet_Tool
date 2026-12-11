@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 from PySide6.QtWidgets import QApplication
 
 from app.capture import Capture
+from app.autoeat import AutoEat
 from app.ferment import FermentManager
 from app.hotkey import Hotkeys
 from app.overlay import Overlay
@@ -37,6 +38,7 @@ DEFAULT_CONFIG = {
     "notify_lead_s": 0,
     "privacy_mode": False,
     "port": 8410,
+    "auto_eat": False,
 }
 SETTING_KEYS = set(DEFAULT_CONFIG)
 
@@ -68,6 +70,8 @@ class Assistant:
             "paused_override": bool(self.cfg.get("paused_override")),
             "foreground": {}, "current_recipe_id": None,
             "debug_ring": [], "ocr_stats": {},
+            "auto_eat_enabled": bool(self.cfg.get("auto_eat")),
+            "auto_eat": {},
         }
         self.pool_by_tier = {}
         self._last_interact_raw = ""
@@ -79,6 +83,9 @@ class Assistant:
                          icon_path=str(data_dir / "icon.ico"))
         self.ferment = FermentManager(self.store, notify=self.tray.notify,
                                       lead_s=float(self.cfg["notify_lead_s"] or 0))
+        self.autoeat = AutoEat(self.ocr, self.store,
+                               enabled=lambda: bool(self.ctx.get("auto_eat_enabled")),
+                               notify=self.tray.notify)
         self._load_recipes()
         self.app = QApplication(sys.argv)
         self.overlay = Overlay(tuple(self.cfg["overlay_rect"]), {HOTKEY_EDIT, HOTKEY_TOGGLE},
@@ -158,6 +165,14 @@ class Assistant:
         self.ctx["state"] = state
         self.ctx["snap"] = snap
 
+        self.autoeat.tick(frame, state)
+        self.ctx["auto_eat"] = {
+            "enabled": bool(self.ctx.get("auto_eat_enabled")),
+            "strength": self.autoeat.last_strength_raw,
+            "meal": self.autoeat.last_meal_raw,
+            "last_press": self.autoeat.last_press_at,
+        }
+
         if changed and prev == "FERT_UI":
             fid = self.ferment.on_fert_ui_closed()
             if fid:
@@ -199,6 +214,7 @@ class Assistant:
             "dish_raw": snap.dish_raw, "mastered": snap.mastered,
             "free_raw": snap.free_raw, "interact_raw": snap.interact_raw,
             "detail_label": snap.detail_label_raw,
+            "eat_s": self.autoeat.last_strength_raw, "eat_m": self.autoeat.last_meal_raw,
             "errors": snap.errors,
         })
         del ring[:-50]

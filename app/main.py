@@ -1,10 +1,14 @@
 """进程入口：装配各模块 + 托盘 + 热键 + 识别主循环 + 网页控制台。"""
 import argparse
+import ctypes
 import json
+import struct
+import subprocess
 import sys
 import threading
 import time
 import webbrowser
+from ctypes import wintypes
 from pathlib import Path
 
 if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
@@ -282,7 +286,37 @@ class Assistant:
         self.store.close()
 
 
+def _integrity_rid() -> int:
+    k32 = ctypes.windll.kernel32
+    adv = ctypes.windll.advapi32
+    h = k32.OpenProcess(0x1000, False, k32.GetCurrentProcessId())
+    if not h:
+        return 0
+    token = wintypes.HANDLE()
+    if not adv.OpenProcessToken(wintypes.HANDLE(int(h)), 0x0008, ctypes.byref(token)):
+        return 0
+    buf = ctypes.create_string_buffer(128)
+    sz = wintypes.DWORD()
+    if not adv.GetTokenInformation(token, 25, buf, 128, ctypes.byref(sz)):
+        return 0
+    i = buf.raw.find(b"\x01\x01\x00\x00\x00\x00\x00\x10")
+    if i < 0:
+        return 0
+    return struct.unpack_from("<I", buf.raw, i + 8)[0]
+
+
+def _relaunch_as_admin() -> None:
+    shell32 = ctypes.windll.shell32
+    params = subprocess.list2cmdline(sys.argv[1:])
+    shell32.ShellExecuteW(None, "runas", sys.executable, params, str(ROOT), 1)
+    sys.exit(0)
+
+
 def main():
+    if _integrity_rid() < 0x3000:
+        # 游戏进程为高完整性级别：UIPI 会静默丢弃普通权限进程的 SendInput，
+        # 自动吃饭必须提权运行（弹一次 UAC，重启后生效）
+        _relaunch_as_admin()
     ap = argparse.ArgumentParser(description="星布谷地助手")
     ap.add_argument("--data", default=str(ROOT / "data"))
     args = ap.parse_args()

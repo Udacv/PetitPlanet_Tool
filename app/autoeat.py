@@ -50,7 +50,9 @@ def send_z() -> bool:
     down = _INPUT(type=1, ki=_KEYBDINPUT(VK_Z, 0, 0, 0, None))
     up = _INPUT(type=1, ki=_KEYBDINPUT(VK_Z, 0, KEYEVENTF_KEYUP, 0, None))
     n1 = user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(_INPUT))
-    time.sleep(0.06)
+    # 游戏输入轮询周期约 100ms，短按(60ms)会整个落在轮询间隙被漏掉；
+    # 实测 150ms 长按能稳定触发吃饭动画，取 180ms 留余量
+    time.sleep(0.18)
     n2 = user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(_INPUT))
     return n1 == 1 and n2 == 1
 

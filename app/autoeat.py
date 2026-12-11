@@ -14,8 +14,9 @@ from ctypes import wintypes
 
 from .vision import roi as roi_mod
 
-VK_Z = 0x5A
+SCAN_Z = 0x2C
 KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_SCANCODE = 0x0008
 _DIGIT_RE = re.compile(r"\d+")
 
 
@@ -47,8 +48,10 @@ class _INPUT(ctypes.Structure):
 
 def send_z() -> bool:
     user32 = ctypes.windll.user32
-    down = _INPUT(type=1, ki=_KEYBDINPUT(VK_Z, 0, 0, 0, None))
-    up = _INPUT(type=1, ki=_KEYBDINPUT(VK_Z, 0, KEYEVENTF_KEYUP, 0, None))
+    # 游戏只认扫描码：实测纯 VK 注入被完全忽略（力量0饭3按VK无反应，
+    # 同样条件带 KEYEVENTF_SCANCODE+扫描码0x2C 则立即吃上，力量恢复40饭变2）
+    down = _INPUT(type=1, ki=_KEYBDINPUT(0, SCAN_Z, KEYEVENTF_SCANCODE, 0, None))
+    up = _INPUT(type=1, ki=_KEYBDINPUT(0, SCAN_Z, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP, 0, None))
     n1 = user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(_INPUT))
     # 游戏输入轮询周期约 100ms，短按(60ms)会整个落在轮询间隙被漏掉；
     # 实测 150ms 长按能稳定触发吃饭动画，取 180ms 留余量

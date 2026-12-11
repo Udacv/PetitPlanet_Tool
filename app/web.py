@@ -1,0 +1,167 @@
+"""FastAPI 控制台，只绑 127.0.0.1。"""
+import threading
+import time
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, PlainTextResponse
+
+STATIC = Path(__file__).resolve().parent / "static"
+
+FIELDS = ("name", "tier", "utensil", "stamina", "effect", "dish_quality",
+          "free_cooking", "slots", "aliases", "examples")
+
+
+def create_app(ctx: dict, store, ferment):
+    app = FastAPI(title="星布谷地助手")
+
+    # ---------- 状态 ----------
+    @app.get("/api/state")
+    def state():
+        now = time.time()
+        cur = ctx.get("snap")
+        return {
+            "state": ctx.get("state"),
+            "paused": ctx.get("paused"),
+            "foreground": ctx.get("foreground", {}),
+            "clock_suspect": ferment.clock_suspect,
+            "current_recipe_id": ctx.get("current_recipe_id"),
+            "snap": cur.as_dict() if cur else None,
+            "ocr": ctx.get("ocr_stats"),
+            "ferments": [
+                {**j, "remaining_s": max(0.0, (j["ends_at"] or now) - now) if j["status"] == "active" else None}
+                for j in store.get_ferments()
+            ],
+        }
+
+    # ---------- 菜谱 ----------
+    @app.get("/api/recipes")
+    def list_recipes(tier: str | None = None):
+        return store.get_recipes(tier)
+
+    @app.get("/api/recipes/export")
+    def export_recipes():
+        return PlainTextResponse(store.export_yaml_text(),
+                                 media_type="application/x-yaml",
+                                 headers={"Content-Disposition": "attachment; filename=recipes.yaml"})
+
+    @app.post("/api/recipes/import")
+    async def import_recipes(body: dict):
+        import tempfile
+        import yaml
+        text = body.get("yaml")
+        if not text:
+            raise HTTPException(400, "缺少 yaml 字段")
+        recs = yaml.safe_load(text)
+        if not isinstance(recs, list):
+            raise HTTPException(400, "YAML 需为列表")
+        for rec in recs:
+            if not isinstance(rec, dict) or "name" not in rec or "tier" not in rec:
+                raise HTTPException(400, "条目需含 name/tier")
+            store.upsert_recipe(rec)
+        ctx["yaml_dirty"] = True
+        return {"imported": len(recs)}
+
+    @app.get("/api/recipes/{rid}")
+    def get_recipe(rid: str):
+        rec = store.get_recipe(rid)
+        if not rec:
+            raise HTTPException(404, "菜谱不存在")
+        return rec
+
+    @app.put("/api/recipes/{rid}")
+    async def update_recipe(rid: str, body: dict):
+        fields = {k: v for k, v in body.items() if k in FIELDS}
+        if not fields:
+            raise HTTPException(400, "无可更新字段")
+        rec = store.update_recipe_fields(rid, fields)
+        if not rec:
+            raise HTTPException(404, "菜谱不存在")
+        return rec
+
+    @app.post("/api/recipes/{rid}/verify")
+    async def verify_recipe(rid: str, body: dict):
+        store.set_verified(rid, bool(body.get("verified", True)))
+        return {"ok": True}
+
+    @app.delete("/api/recipes/{rid}")
+    def delete_recipe(rid: str):
+        store.delete_recipe(rid)
+        return {"ok": True}
+
+    # ---------- 配肥 ----------
+    @app.post("/api/ferments")
+    async def add_ferment(body: dict):
+        dur = body.get("duration_s")
+        if not isinstance(dur, (int, float)) or dur <= 0:
+            raise HTTPException(400, "duration_s 需为正数")
+        fid = ferment.manual_add(float(dur), note=body.get("note") or "手动添加")
+        return {"id": fid}
+
+    @app.post("/api/ferments/{fid}/confirm")
+    def confirm_ferment(fid: int):
+        if not ferment.confirm_pending_manual(fid):
+            raise HTTPException(404, "无此待确认记录")
+        return {"ok": True}
+
+    @app.post("/api/ferments/{fid}/cancel")
+    def cancel_ferment(fid: int):
+        ferment.cancel(fid)
+        return {"ok": True}
+
+    @app.delete("/api/ferments/{fid}")
+    def delete_ferment(fid: int):
+        store.delete_ferment(fid)
+        return {"ok": True}
+
+    # ---------- 调试 ----------
+    @app.get("/api/debug")
+    def debug():
+        return {
+            "ring": ctx.get("debug_ring", []),
+            "ocr": ctx.get("ocr_stats"),
+            "observations": store.get_observations(30),
+        }
+
+    # ---------- 设置 ----------
+    @app.get("/api/settings")
+    def get_settings():
+        return store.get_settings()
+
+    @app.put("/api/settings")
+    async def put_settings(body: dict):
+        for k, v in body.items():
+            store.set_setting(k, v)
+        if "paused_override" in body:
+            ctx["paused_override"] = bool(body["paused_override"])
+        if "overlay_rect" in body:
+            r = body["overlay_rect"]
+            if (isinstance(r, (list, tuple)) and len(r) == 4
+                    and all(isinstance(v, (int, float)) for v in r)):
+                x0, y0, x1, y1 = (int(v) for v in r)
+                if 0 <= x0 < x1 <= 1920 and 0 <= y0 < y1 <= 1080:
+                    ov = ctx.get("overlay")
+                    ov and ov.signals.rect.emit((x0, y0, x1, y1))
+        return store.get_settings()
+
+    # ---------- 浮层预览 ----------
+    @app.post("/api/preview")
+    async def preview(body: dict):
+        rid = body.get("id")
+        if not rid:
+            ctx["preview_id"] = None
+            ctx.get("overlay") and ctx["overlay"].set_card(None)
+            return {"ok": True}
+        rec = store.get_recipe(rid)
+        if not rec:
+            raise HTTPException(404, "菜谱不存在")
+        ctx["preview_id"] = rid
+        ctx["overlay"].set_card(rec)
+        return {"ok": True}
+
+    # ---------- 静态 ----------
+    @app.get("/")
+    def index():
+        return FileResponse(STATIC / "index.html")
+
+    return app

@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>星布谷地助手</title>
+<style>
+:root { --bg:#16141f; --panel:#221f2e; --line:#37324a; --fg:#ece5d3; --dim:#8a84a0;
+        --accent:#ffbe50; --green:#b6f7a8; --red:#ff8f6b; --blue:#9fd8ff; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 "Microsoft YaHei",sans-serif; }
+header { display:flex; gap:12px; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line); }
+.badge { padding:2px 10px; border-radius:10px; background:var(--panel); border:1px solid var(--line); }
+.badge.idle { color:var(--dim); } .badge.cook { color:var(--blue); border-color:var(--blue); }
+.badge.fert { color:var(--green); border-color:var(--green); }
+.badge.paused { color:var(--red); border-color:var(--red); }
+.warn { color:var(--red); font-weight:bold; }
+nav { display:flex; gap:4px; padding:8px 16px 0; }
+nav button { background:none; border:none; color:var(--dim); padding:8px 14px; cursor:pointer;
+  border-bottom:2px solid transparent; font-size:15px; }
+nav button.active { color:var(--accent); border-bottom-color:var(--accent); }
+main { padding:12px 16px; }
+.tab { display:none; } .tab.active { display:block; }
+.toolbar { display:flex; gap:8px; align-items:center; margin-bottom:10px; flex-wrap:wrap; }
+table { width:100%; border-collapse:collapse; }
+th,td { text-align:left; padding:6px 10px; border-bottom:1px solid var(--line); }
+th { color:var(--dim); font-weight:normal; }
+button, select, input, textarea { background:var(--panel); color:var(--fg); border:1px solid var(--line);
+  border-radius:6px; padding:5px 10px; }
+button { cursor:pointer; } button:hover { border-color:var(--accent); }
+button.mini { padding:2px 8px; font-size:12px; }
+.tag { font-size:12px; padding:1px 7px; border-radius:8px; border:1px solid var(--line); }
+.tag.ok { color:var(--green); } .tag.no { color:var(--red); }
+.tag.pending { color:var(--accent); } .tag.active { color:var(--green); }
+pre { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px;
+  max-height:60vh; overflow:auto; font-size:12px; }
+#modal { position:fixed; inset:0; background:rgba(0,0,0,.55); display:flex; align-items:center; justify-content:center; }
+#modal.hidden { display:none; }
+#modal .box { background:var(--panel); border:1px solid var(--line); border-radius:10px;
+  padding:18px; width:640px; max-height:88vh; overflow:auto; }
+#modal label { display:block; margin:8px 0 2px; color:var(--dim); }
+#modal input, #modal textarea, #modal select { width:100%; }
+#modal textarea { font-family:Consolas,monospace; min-height:90px; }
+.row { display:flex; gap:12px; } .row>div { flex:1; }
+.mt { margin-top:12px; }
+a { color:var(--blue); }
+#pendingBanner { background:#3a2f1d; border:1px solid var(--accent); border-radius:8px;
+  padding:8px 12px; margin-bottom:10px; }
+</style>
+</head>
+<body>
+<header>
+  <span id="badge" class="badge">-</span>
+  <span id="fg" style="color:var(--dim)"></span>
+  <span id="warn" class="warn"></span>
+  <span id="ocrInfo" style="color:var(--dim)"></span>
+  <span style="flex:1"></span>
+  <button id="btnPause">暂停识别</button>
+</header>
+<nav>
+  <button data-tab="recipes" class="active">菜谱</button>
+  <button data-tab="ferments">配肥</button>
+  <button data-tab="debug">调试</button>
+  <button data-tab="settings">设置</button>
+</nav>
+<main>
+  <section id="tab-recipes" class="tab active">
+    <div class="toolbar">
+      <select id="tierFilter">
+        <option value="">全部难度</option>
+        <option>简单</option><option>招牌</option><option>宴客</option><option>秘制</option>
+      </select>
+      <input id="searchBox" placeholder="搜索菜名">
+      <span id="recipeCount" style="color:var(--dim)"></span>
+    </div>
+    <table><thead><tr><th>名称</th><th>难度</th><th>厨具</th><th>食材槽</th><th>校对</th><th></th></tr></thead>
+      <tbody id="recipeRows"></tbody></table>
+  </section>
+  <section id="tab-ferments" class="tab">
+    <div class="toolbar">
+      手动添加：<input id="fh" type="number" min="0" value="0" style="width:70px"> 小时
+      <input id="fm" type="number" min="0" value="0" style="width:70px"> 分钟
+      <button id="btnAddF">添加</button>
+    </div>
+    <div id="pendingBanner" class="hidden"></div>
+    <table><thead><tr><th>状态</th><th>剩余</th><th>总时长</th><th>开始于</th><th>来源</th><th></th></tr></thead>
+      <tbody id="fermentRows"></tbody></table>
+  </section>
+  <section id="tab-debug" class="tab">
+    <div class="toolbar"><button id="btnRefreshDebug">刷新</button></div>
+    <pre id="debugOut">点击刷新</pre>
+  </section>
+  <section id="tab-settings" class="tab">
+    <div class="row">
+      <div><label>纠错热键</label><input id="setHotEdit"></div>
+      <div><label>显隐浮层热键</label><input id="setHotToggle"></div>
+    </div>
+    <div class="row">
+      <div><label>浮层左</label><input id="setOx" type="number"></div>
+      <div><label>浮层上</label><input id="setOy" type="number"></div>
+      <div><label>最大宽</label><input id="setOw" type="number"></div>
+      <div><label>最大高</label><input id="setOh" type="number"></div>
+    </div>
+    <div class="row">
+      <div><label>通知提前量（分钟，0=到期时）</label><input id="setLead" type="number"></div>
+      <div><label>游戏窗口标题关键字（空=只按分辨率判断）</label><input id="setTitle"></div>
+    </div>
+    <label><input type="checkbox" id="setPrivacy"> 隐私模式（不落任何调试图）</label>
+    <div class="mt"><button id="btnSaveSettings">保存设置（热键/标题重启后生效）</button>
+    <button id="btnPreviewOff" onclick="preview(null)">关闭预览浮层</button></div>
+    <hr style="border-color:var(--line); margin:16px 0">
+    <div class="toolbar">
+      <a id="exportLink" href="/api/recipes/export" download="recipes.yaml">导出 recipes.yaml</a>
+      <button id="btnImport">从 YAML 导入</button>
+    </div>
+    <textarea id="importText" placeholder="粘贴 recipes.yaml 内容后点击导入"></textarea>
+  </section>
+</main>
+<div id="modal" class="hidden">
+  <div class="box">
+    <h3 id="editTitle" style="margin-top:0"></h3>
+    <div class="row">
+      <div><label>名称</label><input id="eName"></div>
+      <div><label>难度</label><select id="eTier"><option>简单</option><option>招牌</option><option>宴客</option><option>秘制</option></select></div>
+      <div><label>厨具</label><select id="eUtensil"><option>煮锅</option><option>烤箱</option><option>榨汁机</option></select></div>
+      <div><label>力气</label><input id="eStamina" type="number"></div>
+    </div>
+    <div class="row">
+      <div><label>效果 buff</label><input id="eEffect"></div>
+      <div><label>别名（逗号分隔）</label><input id="eAliases"></div>
+    </div>
+    <label>食材槽（JSON：[{"any_of":["番茄"],"min_quality":"蓝"}]）</label>
+    <textarea id="eSlots"></textarea>
+    <label>示例食材（JSON：{"番茄":"小番茄 / 大番茄"}）</label>
+    <textarea id="eExamples" style="min-height:60px"></textarea>
+    <label><input type="checkbox" id="eFree"> 自由烹饪产物（不参与提示）</label>
+    <div class="mt row">
+      <button id="eSave">保存</button>
+      <button id="eVerify">标记已校对</button>
+      <button id="eClose">关闭</button>
+    </div>
+  </div>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+let stateCache = null, recipesCache = [], curEditId = null, tierFilter = "", searchText = "";
+const STATUS = { IDLE:"待机", COOKING_UI:"烹饪界面", FERT_UI:"配肥界面" };
+const fmtDur = s => { s=Math.max(0,Math.round(s)); const h=Math.floor(s/3600), m=Math.floor(s%3600/60);
+  return h ? `${h}小时${m}分钟` : `${m}分钟`; };
+const fmtTime = ts => ts ? new Date(ts*1000).toLocaleTimeString("zh-CN",{hour12:false}) : "-";
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+function setTab(name) {
+  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("active", b.dataset.tab===name));
+  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.id==="tab-"+name));
+}
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => setTab(b.dataset.tab));
+
+function renderHeader() {
+  if (!stateCache) return;
+  const s = stateCache;
+  const badge = $("#badge");
+  badge.textContent = STATUS[s.state] || s.state;
+  badge.className = "badge " + (s.state==="IDLE"?"idle":s.state==="COOKING_UI"?"cook":"fert");
+  if (s.paused) { badge.textContent += " · 已暂停"; badge.classList.add("paused"); }
+  $("#fg").textContent = s.foreground && s.foreground.title ? `前台：${s.foreground.title}` : "未检测到游戏窗口";
+  $("#warn").textContent = s.clock_suspect ? "⚠ 系统时间异常，建议回游戏核对倒计时" : "";
+  $("#ocrInfo").textContent = s.ocr ? `OCR缓存 ${s.ocr.cache_entries}` : "";
+}
+function renderFerments() {
+  if (!stateCache) return;
+  const rows = stateCache.ferments || [];
+  $("#pendingBanner").classList.toggle("hidden", !rows.some(r => r.status==="pending"));
+  const p = rows.find(r => r.status==="pending");
+  $("#pendingBanner").innerHTML = p
+    ? `⚠ 有一条待确认的配肥记录（${fmtDur(p.duration_s||0)}）——你刚开始配肥了吗？
+       <button class="mini" onclick="confirmF(${p.id})">确认</button>
+       <button class="mini" onclick="cancelF(${p.id})">取消</button>`
+    : "";
+  $("#fermentRows").innerHTML = rows.map(r => {
+    const st = r.status==="active" ? `<span class="tag active">发酵中</span>`
+      : r.status==="pending" ? `<span class="tag pending">待确认</span>`
+      : r.status==="superseded" ? `<span class="tag">已替代</span>`
+      : `<span class="tag no">已取消</span>`;
+    const remain = r.status==="active" ? fmtDur(r.remaining_s) : "-";
+    const acts = r.status==="pending"
+      ? `<button class="mini" onclick="confirmF(${r.id})">确认</button>
+         <button class="mini" onclick="cancelF(${r.id})">取消</button>`
+      : `<button class="mini" onclick="delF(${r.id})">删除</button>`;
+    return `<tr><td>${st}</td><td>${remain}</td><td>${fmtDur(r.duration_s||0)}</td>
+      <td>${fmtTime(r.started_at)}</td><td>${r.source==="manual"?"手动":"自动"}</td><td>${acts}</td></tr>`;
+  }).join("");
+}
+async function loadRecipes() {
+  const q = tierFilter ? `?tier=${encodeURIComponent(tierFilter)}` : "";
+  recipesCache = await api("/api/recipes" + q);
+  const kw = searchText.trim();
+  const rows = recipesCache.filter(r => !kw || r.name.includes(kw));
+  $("#recipeCount").textContent = `共 ${rows.length} 条`;
+  $("#recipeRows").innerHTML = rows.map(r => {
+    const slots = (r.slots||[]).map(s => s.any_of.join("/") + "(" + s.min_quality + ")").join(" ");
+    return `<tr><td>${r.name}${r.free_cooking?' <span class="tag">自由</span>':""}</td>
+      <td>${r.tier}</td><td>${r.utensil}</td><td style="color:var(--dim)">${slots}</td>
+      <td>${r.verified ? '<span class="tag ok">已校对</span>' : '<span class="tag no">未校对</span>'}</td>
+      <td><button class="mini" onclick="openEdit('${r.id}')">编辑</button>
+          <button class="mini" onclick="preview('${r.id}')">预览浮层</button></td></tr>`;
+  }).join("");
+}
+async function openEdit(id) {
+  const r = await api("/api/recipes/" + id);
+  curEditId = id;
+  $("#editTitle").textContent = `编辑 ${r.name}`;
+  $("#eName").value = r.name; $("#eTier").value = r.tier; $("#eUtensil").value = r.utensil;
+  $("#eStamina").value = r.stamina||0; $("#eEffect").value = r.effect||"";
+  $("#eAliases").value = (r.aliases||[]).join(",");
+  $("#eSlots").value = JSON.stringify(r.slots||[], null, 1);
+  $("#eExamples").value = JSON.stringify(r.examples||{}, null, 1);
+  $("#eFree").checked = !!r.free_cooking;
+  $("#modal").classList.remove("hidden");
+}
+async function saveEdit() {
+  let slots, examples;
+  try { slots = JSON.parse($("#eSlots").value); examples = JSON.parse($("#eExamples").value); }
+  catch (e) { alert("JSON 格式错误：" + e.message); return; }
+  await api("/api/recipes/" + curEditId, { method:"PUT", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({ name:$("#eName").value, tier:$("#eTier").value, utensil:$("#eUtensil").value,
+      stamina:+$("#eStamina").value, effect:$("#eEffect").value,
+      aliases:$("#eAliases").value.split(/[,，]/).map(s=>s.trim()).filter(Boolean),
+      slots, examples, free_cooking:$("#eFree").checked })});
+  $("#modal").classList.add("hidden");
+  loadRecipes();
+}
+async function toggleVerify() {
+  const r = await api("/api/recipes/" + curEditId);
+  await api(`/api/recipes/${curEditId}/verify`, { method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({verified: !r.verified}) });
+  $("#modal").classList.add("hidden");
+  loadRecipes();
+}
+async function confirmF(id) { await api(`/api/ferments/${id}/confirm`, {method:"POST"}); refresh(); }
+async function cancelF(id) { await api(`/api/ferments/${id}/cancel`, {method:"POST"}); refresh(); }
+async function delF(id) { await api(`/api/ferments/${id}`, {method:"DELETE"}); refresh(); }
+async function addF() {
+  const dur = (+$("#fh").value)*3600 + (+$("#fm").value)*60;
+  if (dur <= 0) { alert("请输入正数时长"); return; }
+  await api("/api/ferments", { method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({duration_s: dur}) });
+  $("#fh").value = 0; $("#fm").value = 0; refresh();
+}
+async function refreshDebug() {
+  const d = await api("/api/debug");
+  $("#debugOut").textContent = JSON.stringify(d, null, 2);
+}
+async function loadSettings() {
+  const s = await api("/api/settings");
+  $("#setHotEdit").value = s.hotkey_edit || "ctrl+alt+j";
+  $("#setHotToggle").value = s.hotkey_toggle || "ctrl+alt+h";
+  const r = s.overlay_rect || [1170,235,1610,615];
+  $("#setOx").value=r[0]; $("#setOy").value=r[1];
+  $("#setOw").value=r[2]-r[0]; $("#setOh").value=r[3]-r[1];
+  $("#setLead").value = (s.notify_lead_s||0)/60;
+  $("#setTitle").value = s.game_title_keyword || "星布谷地";
+  $("#setPrivacy").checked = !!s.privacy_mode;
+}
+async function saveSettings() {
+  await api("/api/settings", { method:"PUT", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({
+      hotkey_edit:$("#setHotEdit").value, hotkey_toggle:$("#setHotToggle").value,
+      overlay_rect:[+$("#setOx").value,+$("#setOy").value,
+                    +$("#setOx").value + +$("#setOw").value,
+                    +$("#setOy").value + +$("#setOh").value],
+      notify_lead_s: (+$("#setLead").value)*60, game_title_keyword:$("#setTitle").value,
+      privacy_mode:$("#setPrivacy").checked })});
+  alert("已保存。浮层位置即时生效；热键、窗口标题关键字重启后生效。");
+}
+async function importYaml() {
+  const yaml = $("#importText").value.trim();
+  if (!yaml) return;
+  const r = await api("/api/recipes/import", { method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({yaml}) });
+  $("#importText").value = "";
+  alert(`已导入 ${r.imported} 条`); loadRecipes();
+}
+async function refresh() { stateCache = await api("/api/state"); renderHeader(); renderFerments(); }
+async function togglePause() {
+  await api("/api/settings", { method:"PUT", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({paused_override: !stateCache.paused}) });
+}
+async function preview(id) {
+  if (!id) { await api("/api/preview", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({id:null})}); return; }
+  await api("/api/preview", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({id})});
+  alert("已显示浮层预览。关闭请点「关闭预览浮层」按钮。");
+}
+$("#btnPause").onclick = togglePause;
+$("#btnAddF").onclick = addF;
+$("#btnRefreshDebug").onclick = refreshDebug;
+$("#btnSaveSettings").onclick = saveSettings;
+$("#btnImport").onclick = importYaml;
+$("#eSave").onclick = saveEdit; $("#eVerify").onclick = toggleVerify;
+$("#eClose").onclick = () => $("#modal").classList.add("hidden");
+$("#tierFilter").onchange = e => { tierFilter = e.target.value; loadRecipes(); };
+$("#searchBox").oninput = e => { searchText = e.target.value; loadRecipes(); };
+function onHash() {
+  const m = location.hash.match(/^#recipe\/(.+)$/);
+  if (m) openEdit(decodeURIComponent(m[1]));
+}
+window.addEventListener("hashchange", onHash);
+loadSettings(); loadRecipes(); refresh(); onHash();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>

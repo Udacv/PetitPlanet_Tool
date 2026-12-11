@@ -1,0 +1,15 @@
+# 虚拟环境 / 打包产物
+.venv/
+build/
+dist/
+__pycache__/
+*.pyc
+
+# 运行时数据（含识别记录，不入库）
+data/assistant.db
+data/config.json
+data/debug/
+
+# 临时分析与截图（可能含游戏 UID，不入库）
+.tmp/
+game_screenshot/

@@ -1,0 +1,277 @@
+"""进程入口：装配各模块 + 托盘 + 热键 + 识别主循环 + 网页控制台。"""
+import argparse
+import json
+import sys
+import threading
+import time
+import webbrowser
+from pathlib import Path
+
+if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+    ROOT = Path(sys._MEIPASS)   # PyInstaller onedir：数据与代码同在 _internal
+else:
+    ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from PySide6.QtWidgets import QApplication
+
+from app.capture import Capture
+from app.ferment import FermentManager
+from app.hotkey import Hotkeys
+from app.overlay import Overlay
+from app.state import StateMachine
+from app.store import Store
+from app.tray import Tray
+from app.vision.ocr import Ocr
+from app.vision.perceive import match_recipe, perceive
+from app.web import create_app
+
+HOTKEY_EDIT, HOTKEY_TOGGLE = 1, 2
+
+DEFAULT_CONFIG = {
+    "game_title_keyword": "星布谷地",
+    "fps": 5,
+    "overlay_rect": [1170, 235, 1610, 615],
+    "hotkey_edit": "ctrl+alt+j",
+    "hotkey_toggle": "ctrl+alt+h",
+    "notify_lead_s": 0,
+    "privacy_mode": False,
+    "port": 8410,
+}
+SETTING_KEYS = set(DEFAULT_CONFIG)
+
+
+def load_config(data_dir: Path, store: Store) -> dict:
+    cfg = dict(DEFAULT_CONFIG)
+    path = data_dir / "config.json"
+    if path.exists():
+        cfg.update(json.loads(path.read_text(encoding="utf-8")))
+    for k in SETTING_KEYS:
+        v = store.get_setting(k)
+        if v is not None:
+            cfg[k] = v
+    return cfg
+
+
+class Assistant:
+    def __init__(self, data_dir: Path):
+        self.data_dir = data_dir
+        self.store = Store(str(data_dir / "assistant.db"))
+        self.cfg = load_config(data_dir, self.store)
+        self.recipes_yaml = data_dir / "recipes.yaml"
+        self.ocr = Ocr()
+        self.capture = Capture(self.cfg["game_title_keyword"], self.cfg["fps"])
+        self.sm = StateMachine()
+        self.exit_event = threading.Event()
+        self.ctx = {
+            "state": "IDLE", "snap": None, "paused": False,
+            "paused_override": bool(self.cfg.get("paused_override")),
+            "foreground": {}, "current_recipe_id": None,
+            "debug_ring": [], "ocr_stats": {},
+        }
+        self.pool_by_tier = {}
+        self._last_interact_raw = ""
+        self._last_yaml_check = 0.0
+        self._last_ocr_stats = 0.0
+        self.tray = Tray(on_open=self._open_console,
+                         on_toggle_pause=self._toggle_pause,
+                         on_quit=self.request_quit,
+                         icon_path=str(data_dir / "icon.ico"))
+        self.ferment = FermentManager(self.store, notify=self.tray.notify,
+                                      lead_s=float(self.cfg["notify_lead_s"] or 0))
+        self._load_recipes()
+        self.app = QApplication(sys.argv)
+        self.overlay = Overlay(tuple(self.cfg["overlay_rect"]), {HOTKEY_EDIT, HOTKEY_TOGGLE},
+                               icons_dir=data_dir / "icons")
+        self.ctx["overlay"] = self.overlay
+        self.overlay.signals.hotkey.connect(self._on_hotkey)
+        self.overlay.signals.quit.connect(self.app.quit)
+        self.hotkeys = Hotkeys(int(self.overlay.winId()))
+        self.web = create_app(self.ctx, self.store, self.ferment)
+
+    # ---------- 知识库 ----------
+    def _load_recipes(self, force=False) -> int:
+        if not self.recipes_yaml.exists():
+            self._rebuild_pool()
+            return 0
+        mtime = self.recipes_yaml.stat().st_mtime
+        last = self.store.get_setting("yaml_mtime", 0)
+        if not force and last and abs(mtime - last) < 1:
+            self._rebuild_pool()
+            return len(self.pool_by_tier)
+        n = self.store.import_yaml(self.recipes_yaml)
+        self.store.set_setting("yaml_mtime", mtime)
+        self._rebuild_pool()
+        return n
+
+    def _rebuild_pool(self):
+        pool = {}
+        for r in self.store.get_recipes():
+            if not r["free_cooking"]:
+                pool.setdefault(r["tier"], []).append(r)
+        self.pool_by_tier = pool
+
+    # ---------- 热键 / 托盘 ----------
+    def _on_hotkey(self, hid):
+        if hid == HOTKEY_TOGGLE:
+            self.overlay.toggle_manual()
+        elif hid == HOTKEY_EDIT:
+            rid = self.ctx.get("current_recipe_id")
+            self._open_console(f"/#/recipe/{rid}" if rid else "/")
+
+    def _open_console(self, path="/"):
+        webbrowser.open(f"http://127.0.0.1:{self.cfg['port']}{path}")
+
+    def _toggle_pause(self):
+        self.ctx["paused_override"] = not self.ctx.get("paused_override")
+        self.store.set_setting("paused_override", self.ctx["paused_override"])
+        self.tray.notify("识别已暂停" if self.ctx["paused_override"] else "识别已恢复")
+
+    def request_quit(self):
+        self.exit_event.set()
+        self.overlay.signals.quit.emit()
+
+    # ---------- 主循环 ----------
+    def _tick(self):
+        self.ferment.tick()
+        self._watch_yaml()
+        now = time.time()
+        if now - self._last_ocr_stats > 2:
+            self._last_ocr_stats = now
+            self.ctx["ocr_stats"] = self.ocr.stats()
+
+        frame, _ = self.capture.latest()
+        paused = self.capture.paused or self.ctx.get("paused_override")
+        self.ctx["paused"] = paused
+        self.ctx["foreground"] = self.capture.foreground
+        if paused or frame is None:
+            self.overlay.set_card(None)
+            return
+
+        read_world = self.ferment.needs_scan(self._last_interact_raw)
+        snap = perceive(self.ocr, frame, read_world_label=read_world)
+        if snap.desired_state() == "IDLE":
+            self._last_interact_raw = snap.interact_raw
+
+        prev = self.sm.state
+        state, changed = self.sm.update(snap.desired_state())
+        self.ctx["state"] = state
+        self.ctx["snap"] = snap
+
+        if changed and prev == "FERT_UI":
+            fid = self.ferment.on_fert_ui_closed()
+            if fid:
+                self.store.add_observation(
+                    "fert_pending", f"id={fid} duration={self.ferment.last_duration_s}")
+        if state == "FERT_UI":
+            self.ferment.on_fert_ui(snap.fert_duration_s)
+
+        if read_world and (snap.world_fermenting or snap.world_remaining_s is not None):
+            self.ferment.confirm_scan(snap.world_remaining_s, snap.world_fermenting)
+
+        if state == "COOKING_UI":
+            match_recipe(snap, self.pool_by_tier)
+            show = None
+            if snap.mastered is False and snap.recipe:
+                if snap.slots_locked is False:
+                    self.store.add_observation(
+                        "slot_conflict",
+                        f"{snap.recipe['name']}: 按钮=探索菜肴 但槽位无?号，抑制提示")
+                else:
+                    show = snap.recipe
+                    self.ctx["current_recipe_id"] = snap.recipe["id"]
+            if show is None and snap.mastered is False and snap.dish_raw and not snap.recipe:
+                self._save_debug(frame)
+        else:
+            self.ctx["current_recipe_id"] = None
+            show = None
+        if ctx_preview_id := self.ctx.get("preview_id"):
+            rec = self.store.get_recipe(ctx_preview_id)
+            if rec:
+                show = rec
+        self.overlay.set_card(show)
+
+        ring = self.ctx["debug_ring"]
+        ring.append({
+            "ts": round(time.time(), 1), "state": state, "tier": snap.tier,
+            "dish": snap.recipe["name"] if snap.recipe else None,
+            "dish_raw": snap.dish_raw, "mastered": snap.mastered,
+            "free_raw": snap.free_raw, "interact_raw": snap.interact_raw,
+            "errors": snap.errors,
+        })
+        del ring[:-50]
+
+    def _worker(self):
+        while not self.exit_event.is_set():
+            try:
+                self._tick()
+            except Exception as e:
+                self.store.add_observation("worker_error", repr(e))
+                time.sleep(1)
+            self.exit_event.wait(max(0.01, 1.0 / self.cfg["fps"] - 0.03))
+
+    def _watch_yaml(self):
+        now = time.time()
+        if now - self._last_yaml_check < 2:
+            return
+        self._last_yaml_check = now
+        if not self.recipes_yaml.exists():
+            return
+        mtime = self.recipes_yaml.stat().st_mtime
+        if mtime != self.store.get_setting("yaml_mtime", 0):
+            n = self._load_recipes(force=True)
+            self.tray.notify(f"知识库已重载：{n} 条")
+
+    # ---------- 调试图（带上限与 UID 打码） ----------
+    def _save_debug(self, frame):
+        if self.cfg.get("privacy_mode"):
+            return
+        debug_dir = self.data_dir / "debug"
+        debug_dir.mkdir(parents=True, exist_ok=True)
+        pngs = sorted(debug_dir.glob("*.png"))
+        while len(pngs) > 200:
+            pngs.pop(0).unlink()
+        import cv2
+        from app.vision import roi as roi_mod
+        img = roi_mod.crop_bgr(frame, "dish_name")
+        cv2.imwrite(str(debug_dir / f"{time.strftime('%Y%m%d_%H%M%S')}_dish.png"), img)
+
+    # ---------- 启动 / 退出 ----------
+    def run(self):
+        if not self.hotkeys.register(HOTKEY_EDIT, self.cfg["hotkey_edit"]):
+            print("警告：纠错热键注册失败（可能被占用）")
+        if not self.hotkeys.register(HOTKEY_TOGGLE, self.cfg["hotkey_toggle"]):
+            print("警告：显隐热键注册失败（可能被占用）")
+        self.tray.start()
+        self.capture.start()
+        threading.Thread(target=self._worker, daemon=True, name="perceive").start()
+        threading.Thread(target=self._serve, daemon=True, name="web").start()
+        print(f"控制台: http://127.0.0.1:{self.cfg['port']}")
+        print(f"热键: {self.cfg['hotkey_edit']} 纠错 / {self.cfg['hotkey_toggle']} 显隐浮层")
+        self.app.exec()
+        self._shutdown()
+
+    def _serve(self):
+        import uvicorn
+        uvicorn.run(self.web, host="127.0.0.1", port=int(self.cfg["port"]),
+                    log_level="warning")
+
+    def _shutdown(self):
+        self.exit_event.set()
+        self.capture.stop()
+        self.hotkeys.unregister_all()
+        self.tray.stop()
+        self.store.close()
+
+
+def main():
+    ap = argparse.ArgumentParser(description="星布谷地助手")
+    ap.add_argument("--data", default=str(ROOT / "data"))
+    args = ap.parse_args()
+    data_dir = Path(args.data)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    Assistant(data_dir).run()
+
+
+if __name__ == "__main__":
+    main()

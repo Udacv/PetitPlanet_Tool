@@ -151,7 +151,7 @@ def check_autoeat(shots_dir: Path, ocr: Ocr) -> int:
         ok = False
         print(f"    ✗ 未记录验证成功: {records}")
 
-    # 3) 力量0 持续：验证窗口 2s 内仍 0 → 记失败 → 冷却 5s 后自动重试再按
+    # 3) 力量0 持续：验证窗口 3s 内仍 0 → 记失败 → 冷却后无条件重试（力量条消失也按）
     pressed2 = []
     rec2 = []
 
@@ -161,18 +161,45 @@ def check_autoeat(shots_dir: Path, ocr: Ocr) -> int:
 
     autoeat_mod.send_z = lambda: pressed2.append(1) or True
     eat2 = AutoEat(ocr, store=StubStore2(), enabled=lambda: True, frames=3, cooldown_s=5.0)
+    zero = load_png(shots_dir / "力量0.png")
+    idle = load_png(shots_dir / "烹饪台.png")   # 无力量/饭 UI → 读空，模拟角色空闲
     for _ in range(8):
-        eat2.tick(load_png(shots_dir / "力量0.png"), "IDLE")   # 兜底按第 1 次
-    for _ in range(4):
-        eat2.tick(load_png(shots_dir / "力量0.png"), "IDLE")   # 验证窗口 2s 仍 0 → 失败标记
-    for _ in range(13):
-        eat2.tick(load_png(shots_dir / "力量0.png"), "IDLE")   # 冷却+武装+兜底 → 第 2 次
-    if len(pressed2) != 2:
-        ok = False
-        print(f"    ✗ 验证失败后未重试: pressed={len(pressed2)} rec={rec2}")
+        eat2.tick(zero, "IDLE")     # 兜底按第 1 次
+    for _ in range(6):
+        eat2.tick(zero, "IDLE")     # 验证窗口 3s 仍 0 → 失败标记
     if not any("验证未恢复" in v for _, v in rec2):
         ok = False
         print(f"    ✗ 未记录验证失败: {rec2}")
+    for _ in range(4):
+        eat2.tick(zero, "IDLE")     # 冷却 5s 内不按
+    for _ in range(20):
+        eat2.tick(idle, "IDLE")     # 冷却一到就重试，力量条消失也按，共 3 次重试
+    if len(pressed2) != 4:
+        ok = False
+        print(f"    ✗ 验证失败后应重试至 4 次(1+3): pressed={len(pressed2)} rec={[v for _, v in rec2]}")
+
+    # 3.5) 重试前力量已恢复：取消重试，不再按键
+    pressed3 = []
+    rec3 = []
+
+    class StubStore3:
+        def add_observation(self, k, v):
+            rec3.append((k, v))
+
+    autoeat_mod.send_z = lambda: pressed3.append(1) or True
+    eat3 = AutoEat(ocr, store=StubStore3(), enabled=lambda: True, frames=3, cooldown_s=5.0)
+    for _ in range(8):
+        eat3.tick(zero, "IDLE")     # 按第 1 次
+    for _ in range(6):
+        eat3.tick(zero, "IDLE")     # 验证失败
+    for _ in range(4):
+        eat3.tick(load_png(shots_dir / "力量.png"), "IDLE")  # 冷却到，但力量已恢复
+    if len(pressed3) != 1:
+        ok = False
+        print(f"    ✗ 力量恢复后仍重试按键: pressed={len(pressed3)}")
+    if not any("取消重试" in v for _, v in rec3):
+        ok = False
+        print(f"    ✗ 未记录取消重试: {rec3}")
 
     # 4) 烹饪台画面：不读力量/饭
     for _ in range(3):
@@ -181,7 +208,7 @@ def check_autoeat(shots_dir: Path, ocr: Ocr) -> int:
         ok = False
         print(f"    ✗ 无力量UI误读: s={eat2.last_strength_raw!r} m={eat2.last_meal_raw!r}")
 
-    print(f"[{'PASS' if ok else 'FAIL'}] 自动吃饭离线（不误按/兜底按/验证重试/无UI不读）")
+    print(f"[{'PASS' if ok else 'FAIL'}] 自动吃饭离线（不误按/兜底按/验证重试/力量恢复取消/无UI不读）")
     return 0 if ok else 1
 
 

@@ -70,6 +70,9 @@ class AutoEat:
         self._armed_at = None
         self._armed_meal = None
         self._verify_at = None
+        self._retry_left = 0
+        self._last_meal = None
+        self._press_meal = None
         self.last_strength_raw = ""
         self.last_meal_raw = ""
         self.last_press_at = None
@@ -100,20 +103,25 @@ class AutoEat:
             self._zero_streak = 0
             self._armed_at = None
             self._verify_at = None
+            self._retry_left = 0
             return False
         now = time.time()
         self.last_strength_raw = self._read_strength(frame)
         self.last_meal_raw = self._read_meal(frame)
         strength = self._parse_int(self.last_strength_raw)
         meal = self._parse_int(self.last_meal_raw)
+        if meal is not None:
+            self._last_meal = meal
 
-        # 按 Z 后的验证窗口：力量恢复即成功；2 秒后仍为 0 则等冷却完重试
+        # 按 Z 后的验证窗口：力量恢复即成功；吃动画约 2.5s，窗口给 3s；
+        # 超时未恢复则交给重试链（冷却一到再按，不依赖力量条重新显示 0）
         if self._verify_at is not None:
             if strength is not None and strength > 0:
                 self._verify_at = None
+                self._retry_left = 0
                 self.store.add_observation("auto_eat", f"验证成功：力量恢复到 {strength}")
                 return True
-            if now - self._verify_at >= 2.0:
+            if now - self._verify_at >= 3.0:
                 self._verify_at = None
                 self.store.add_observation(
                     "auto_eat",
@@ -121,6 +129,22 @@ class AutoEat:
             return False
 
         if now - self._last_press < self.cooldown_s:
+            return False
+
+        # 重试链：刚按过 Z 但力量没恢复，冷却一到就再按。
+        # 角色空闲（力量条消失）正是按键的有效时机，不要求读到 0。
+        # 停止条件：读到力量 > 0，或饭量比按键前变少（已吃上）。
+        if self._retry_left > 0:
+            if strength is not None and strength > 0:
+                self._retry_left = 0
+                self.store.add_observation("auto_eat", "重试前发现力量已恢复，取消重试")
+            elif meal is not None and self._press_meal is not None and meal < self._press_meal:
+                self._retry_left = 0
+                self.store.add_observation(
+                    "auto_eat", f"饭量 {self._press_meal}→{meal}，已吃上，停止重试")
+            else:
+                self._retry_left -= 1
+                return self._press(now, self._last_meal)
             return False
 
         if strength == 0 and meal is not None and meal > 0:
@@ -136,8 +160,10 @@ class AutoEat:
             # 动作有后摇：刚归 0 时按 Z 无效。等力量条消失(动作结束)1 秒，
             # 或力量持续显示 0 超 2.5 秒兜底，再按
             if strength is None and now - self._armed_at >= 1.0:
+                self._retry_left = 3
                 return self._press(now, self._armed_meal)
             if now - self._armed_at >= 2.5:
+                self._retry_left = 3
                 return self._press(now, self._armed_meal)
         return False
 
@@ -147,6 +173,7 @@ class AutoEat:
         self._last_press = now
         self.last_press_at = now
         self._verify_at = now
+        self._press_meal = meal if meal is not None else self._last_meal
         sent = send_z()
         self.store.add_observation(
             "auto_eat",

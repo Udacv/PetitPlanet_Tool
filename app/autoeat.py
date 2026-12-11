@@ -27,20 +27,32 @@ class _KEYBDINPUT(ctypes.Structure):
                 ("dwExtraInfo", ctypes.c_void_p)]
 
 
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", wintypes.LONG),
+                ("dy", wintypes.LONG),
+                ("mouseData", wintypes.DWORD),
+                ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD),
+                ("dwExtraInfo", ctypes.c_void_p)]
+
+
 class _INPUT(ctypes.Structure):
     class _U(ctypes.Union):
-        _fields_ = [("ki", _KEYBDINPUT), ("pad", ctypes.c_byte * 24)]
+        # MOUSEINPUT(32 字节) 撑起联合体：x64 上 INPUT 必须恰为 40 字节，
+        # 否则 SendInput 一律失败(ERROR_INVALID_PARAMETER)，按键发不出去
+        _fields_ = [("ki", _KEYBDINPUT), ("mi", _MOUSEINPUT)]
     _anonymous_ = ("u",)
     _fields_ = [("type", wintypes.DWORD), ("u", _U)]
 
 
-def send_z():
+def send_z() -> bool:
     user32 = ctypes.windll.user32
     down = _INPUT(type=1, ki=_KEYBDINPUT(VK_Z, 0, 0, 0, None))
     up = _INPUT(type=1, ki=_KEYBDINPUT(VK_Z, 0, KEYEVENTF_KEYUP, 0, None))
-    user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(_INPUT))
-    time.sleep(0.03)
-    user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(_INPUT))
+    n1 = user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(_INPUT))
+    time.sleep(0.06)
+    n2 = user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(_INPUT))
+    return n1 == 1 and n2 == 1
 
 
 class AutoEat:
@@ -95,9 +107,11 @@ class AutoEat:
                 self._zero_streak = 0
                 self._last_press = now
                 self.last_press_at = now
-                send_z()
-                self.store.add_observation("auto_eat", f"力量归零 饭x{meal} 已按Z")
-                if self.notify:
+                sent = send_z()
+                self.store.add_observation(
+                    "auto_eat",
+                    f"力量归零 饭x{meal} 已按Z" if sent else f"力量归零 饭x{meal} 按Z失败")
+                if sent and self.notify:
                     self.notify("自动吃饭：力量归零，已按 Z")
                 return True
         else:

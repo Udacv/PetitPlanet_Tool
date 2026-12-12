@@ -216,7 +216,12 @@ class FishingController:
         while not self._stop_evt.is_set():
             try:
                 frame, _ = capture.latest()
-                self.tick(frame)
+                if frame is not None and not capture.frame_ok(frame) \
+                        and self.state not in (STOPPED, USER_TAKEOVER, OFF):
+                    # 黑屏/分辨率切换瞬间：画面不可信，安全停止
+                    self._stop_with("black_frame")
+                else:
+                    self.tick(frame)
             except Exception as e:
                 self.store.add_observation("fishing_error", repr(e))
             self._stop_evt.wait(self.interval)

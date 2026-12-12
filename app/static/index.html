@@ -109,6 +109,7 @@ a { color:var(--blue); }
     <table><thead><tr><th>时间</th><th>鱼名</th><th>小游戏</th><th>尝试</th><th>耗时</th><th>结果</th></tr></thead>
       <tbody id="fishCatchRows"></tbody></table>
     <p style="color:var(--dim)">半自动：玩家手动抛竿，脚本识别真咬钩后接管左键（普通持续按住 / 高级红松白按）。全自动：先录制一圈海岸路线，脚本巡游找鱼→抛竿→收线→循环；卡住会恢复链自救。急停热键立即释放全部输入。停止后需点「开始钓鱼」复位。</p>
+    <p style="color:var(--dim)">标定/探测（命令行）：<code>.venv\Scripts\python.exe scripts\calibrate_fishing.py</code>（从抽帧重标定 ROI/阈值）、<code>.venv\Scripts\python.exe .tmp\probe_mouse.py</code>（鼠标注入探测，结论填入设置「钓鱼鼠标模式」）。</p>
   </section>
   <section id="tab-debug" class="tab">
     <div class="toolbar"><button id="btnRefreshDebug">刷新</button></div>

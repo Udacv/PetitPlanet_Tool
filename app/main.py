@@ -7,15 +7,42 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import webbrowser
 from ctypes import wintypes
 from pathlib import Path
+
+# pythonw 启动时无控制台，sys.stdout/stderr 为 None，任何 print 都会抛异常；
+# 接上黑洞保证静默运行（托盘图标模式）不崩。第三方库（如 uvicorn）可能调用
+# isatty()/读 encoding，需一并模拟。
+class _NullOut:
+    encoding = "utf-8"
+    def write(self, *a, **k):
+        pass
+    def flush(self, *a, **k):
+        pass
+    def isatty(self):
+        return False
+
+_null_out = _NullOut()
+if sys.stdout is None:
+    sys.stdout = _null_out
+if sys.stderr is None:
+    sys.stderr = _null_out
 
 if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
     ROOT = Path(sys._MEIPASS)   # PyInstaller onedir：数据与代码同在 _internal
 else:
     ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+
+# pythonw 静默运行时看不到任何输出，启动进度与崩溃信息落盘到 .tmp
+def _startup_log(msg):
+    try:
+        with open(ROOT / ".tmp" / "startup.log", "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%H:%M:%S')} {msg}\n")
+    except Exception:
+        pass
 
 from PySide6.QtWidgets import QApplication
 
@@ -261,23 +288,33 @@ class Assistant:
 
     # ---------- 启动 / 退出 ----------
     def run(self):
+        _startup_log("run: enter")
         if not self.hotkeys.register(HOTKEY_EDIT, self.cfg["hotkey_edit"]):
             print("警告：纠错热键注册失败（可能被占用）")
         if not self.hotkeys.register(HOTKEY_TOGGLE, self.cfg["hotkey_toggle"]):
             print("警告：显隐热键注册失败（可能被占用）")
+        _startup_log("run: hotkeys ok")
         self.tray.start()
+        _startup_log("run: tray ok")
         self.capture.start()
+        _startup_log("run: capture ok")
         threading.Thread(target=self._worker, daemon=True, name="perceive").start()
         threading.Thread(target=self._serve, daemon=True, name="web").start()
         print(f"控制台: http://127.0.0.1:{self.cfg['port']}")
         print(f"热键: {self.cfg['hotkey_edit']} 纠错 / {self.cfg['hotkey_toggle']} 显隐浮层")
+        _startup_log("run: entering app.exec")
         self.app.exec()
+        _startup_log("run: app.exec returned")
         self._shutdown()
 
     def _serve(self):
         import uvicorn
-        uvicorn.run(self.web, host="127.0.0.1", port=int(self.cfg["port"]),
-                    log_level="warning")
+        try:
+            _startup_log("serve: starting uvicorn")
+            uvicorn.run(self.web, host="127.0.0.1", port=int(self.cfg["port"]),
+                        log_level="warning")
+        except BaseException:
+            _startup_log("serve: CRASH\n" + traceback.format_exc())
 
     def _shutdown(self):
         self.exit_event.set()
@@ -314,17 +351,25 @@ def _relaunch_as_admin() -> None:
 
 
 def main():
+    _startup_log("main: entry")
     if _integrity_rid() < 0x3000:
         # 游戏进程为高完整性级别：UIPI 会静默丢弃普通权限进程的 SendInput，
         # 自动吃饭必须提权运行（弹一次 UAC，重启后生效）
         _relaunch_as_admin()
+    _startup_log("main: integrity ok")
     ap = argparse.ArgumentParser(description="星布谷地助手")
     ap.add_argument("--data", default=str(ROOT / "data"))
     args = ap.parse_args()
     data_dir = Path(args.data)
     data_dir.mkdir(parents=True, exist_ok=True)
+    _startup_log("main: creating Assistant")
     Assistant(data_dir).run()
+    _startup_log("main: Assistant.run returned")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BaseException:
+        _startup_log("main: CRASH\n" + traceback.format_exc())
+        raise

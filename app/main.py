@@ -178,15 +178,16 @@ class Assistant:
         }
 
         if changed and prev == "FERT_UI":
-            fid = self.ferment.on_fert_ui_closed()
-            if fid:
+            ret = self.ferment.on_fert_ui_closed()
+            if ret:
+                fid, dur = ret
                 self.store.add_observation(
-                    "fert_pending", f"id={fid} duration={self.ferment.last_duration_s}")
+                    "fert_start", f"id={fid} duration={dur}")
         if state == "FERT_UI":
             self.ferment.on_fert_ui(snap.fert_duration_s)
 
         if read_world and (snap.world_fermenting or snap.world_remaining_s is not None):
-            self.ferment.confirm_scan(snap.world_remaining_s, snap.world_fermenting)
+            self.ferment.calibrate(snap.world_remaining_s, snap.world_fermenting)
 
         if state == "COOKING_UI":
             match_recipe(snap, self.pool_by_tier)

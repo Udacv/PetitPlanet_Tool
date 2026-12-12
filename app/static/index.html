@@ -43,8 +43,6 @@ pre { background:var(--panel); border:1px solid var(--line); border-radius:8px; 
 .row { display:flex; gap:12px; } .row>div { flex:1; }
 .mt { margin-top:12px; }
 a { color:var(--blue); }
-#pendingBanner { background:#3a2f1d; border:1px solid var(--accent); border-radius:8px;
-  padding:8px 12px; margin-bottom:10px; }
 </style>
 </head>
 <body>
@@ -82,7 +80,6 @@ a { color:var(--blue); }
       <input id="fm" type="number" min="0" value="0" style="width:70px"> 分钟
       <button id="btnAddF">添加</button>
     </div>
-    <div id="pendingBanner" class="hidden"></div>
     <table><thead><tr><th>状态</th><th>剩余</th><th>总时长</th><th>开始于</th><th>来源</th><th></th></tr></thead>
       <tbody id="fermentRows"></tbody></table>
   </section>
@@ -180,22 +177,15 @@ function renderHeader() {
 function renderFerments() {
   if (!stateCache) return;
   const rows = stateCache.ferments || [];
-  $("#pendingBanner").classList.toggle("hidden", !rows.some(r => r.status==="pending"));
-  const p = rows.find(r => r.status==="pending");
-  $("#pendingBanner").innerHTML = p
-    ? `⚠ 有一条待确认的配肥记录（${fmtDur(p.duration_s||0)}）——你刚开始配肥了吗？
-       <button class="mini" onclick="confirmF(${p.id})">确认</button>
-       <button class="mini" onclick="cancelF(${p.id})">取消</button>`
-    : "";
   $("#fermentRows").innerHTML = rows.map(r => {
     const st = r.status==="active" ? `<span class="tag active">发酵中</span>`
-      : r.status==="pending" ? `<span class="tag pending">待确认</span>`
+      : r.status==="done" ? `<span class="tag ok">已完成</span>`
       : r.status==="superseded" ? `<span class="tag">已替代</span>`
       : `<span class="tag no">已取消</span>`;
     const remain = r.status==="active" ? fmtDur(r.remaining_s) : "-";
-    const acts = r.status==="pending"
-      ? `<button class="mini" onclick="confirmF(${r.id})">确认</button>
-         <button class="mini" onclick="cancelF(${r.id})">取消</button>`
+    const acts = r.status==="active"
+      ? `<button class="mini" onclick="cancelF(${r.id})">取消</button>
+         <button class="mini" onclick="delF(${r.id})">删除</button>`
       : `<button class="mini" onclick="delF(${r.id})">删除</button>`;
     return `<tr><td>${st}</td><td>${remain}</td><td>${fmtDur(r.duration_s||0)}</td>
       <td>${fmtTime(r.started_at)}</td><td>${r.source==="manual"?"手动":"自动"}</td><td>${acts}</td></tr>`;
@@ -247,7 +237,6 @@ async function toggleVerify() {
   $("#modal").classList.add("hidden");
   loadRecipes();
 }
-async function confirmF(id) { await api(`/api/ferments/${id}/confirm`, {method:"POST"}); refresh(); }
 async function cancelF(id) { await api(`/api/ferments/${id}/cancel`, {method:"POST"}); refresh(); }
 async function delF(id) { await api(`/api/ferments/${id}`, {method:"DELETE"}); refresh(); }
 async function addF() {

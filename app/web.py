@@ -99,12 +99,6 @@ def create_app(ctx: dict, store, ferment):
         fid = ferment.manual_add(float(dur), note=body.get("note") or "手动添加")
         return {"id": fid}
 
-    @app.post("/api/ferments/{fid}/confirm")
-    def confirm_ferment(fid: int):
-        if not ferment.confirm_pending_manual(fid):
-            raise HTTPException(404, "无此待确认记录")
-        return {"ok": True}
-
     @app.post("/api/ferments/{fid}/cancel")
     def cancel_ferment(fid: int):
         ferment.cancel(fid)

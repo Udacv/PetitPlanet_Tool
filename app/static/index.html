@@ -91,10 +91,16 @@ a { color:var(--blue); }
       <select id="fishingMode">
         <option value="observe">观察（仅识别，零输入）</option>
         <option value="semi">半自动（真咬后接管左键）</option>
+        <option value="full">全自动（巡游找鱼+抛竿+循环）</option>
       </select>
       <button id="btnFishStart">开始钓鱼</button>
       <button id="btnFishStop">停止</button>
       <button id="btnFishEstop">急停</button>
+    </div>
+    <div class="toolbar">
+      <button id="btnRouteRecord">录制路线</button>
+      <button id="btnRouteStop">停止录制</button>
+      <span id="routeStatus" style="color:var(--dim)"></span>
     </div>
     <table><thead><tr><th>子状态</th><th>视图</th><th>鱼(最大面积)</th><th>咬钩</th><th>线色</th><th>小游戏</th><th>尝试</th><th>结算</th><th>渔获/失败</th><th>停止原因</th></tr></thead>
       <tbody><tr id="fishingRow"></tr></tbody></table>
@@ -102,7 +108,7 @@ a { color:var(--blue); }
     <div class="toolbar"><button id="btnFishRefresh">刷新渔获日志</button></div>
     <table><thead><tr><th>时间</th><th>鱼名</th><th>小游戏</th><th>尝试</th><th>耗时</th><th>结果</th></tr></thead>
       <tbody id="fishCatchRows"></tbody></table>
-    <p style="color:var(--dim)">半自动流程：玩家手动抛竿，脚本识别真咬钩后接管左键（普通持续按住 / 高级红松白按）。急停热键立即释放全部输入。停止后需点「开始钓鱼」复位。</p>
+    <p style="color:var(--dim)">半自动：玩家手动抛竿，脚本识别真咬钩后接管左键（普通持续按住 / 高级红松白按）。全自动：先录制一圈海岸路线，脚本巡游找鱼→抛竿→收线→循环；卡住会恢复链自救。急停热键立即释放全部输入。停止后需点「开始钓鱼」复位。</p>
   </section>
   <section id="tab-debug" class="tab">
     <div class="toolbar"><button id="btnRefreshDebug">刷新</button></div>
@@ -126,6 +132,11 @@ a { color:var(--blue); }
     <div class="row">
       <div><label>钓鱼急停热键（重启后生效）</label><input id="setFishEstop"></div>
       <div><label>同鱼最大失败次数（达到后停止）</label><input id="setFishAttempts" type="number"></div>
+    </div>
+    <div class="row">
+      <div><label>钓鱼鼠标模式（absolute/relative，probe 结论）</label><input id="setFishMouse"></div>
+      <div><label>渔获上限（0=不限，达到后停止）</label><input id="setFishCatches" type="number"></div>
+      <div><label>时长上限分钟（0=不限）</label><input id="setFishMinutes" type="number"></div>
     </div>
     <label><input type="checkbox" id="setPrivacy"> 隐私模式（不落任何调试图）</label>
     <label><input type="checkbox" id="setAutoEat"> 自动吃饭（力量归零且有饭时自动按 Z，仅游戏前台生效）</label>
@@ -201,7 +212,8 @@ function renderHeader() {
   const fi = s.fishing || {};
   $("#fishInfo").textContent = fi.enabled
     ? (fi.reel_active ? `钓鱼：收线接管中（${fi.substate}）`
-       : (fi.mode === "semi" ? `钓鱼：${fi.substate||"待机"}` : "钓鱼：观察中"))
+       : (fi.mode === "observe" ? "钓鱼：观察中"
+          : `钓鱼：${fi.substate||"待机"}` + (fi.route_key ? ` 键=${fi.route_key}` : "")))
     : "";
 }
 function renderFishing() {
@@ -211,7 +223,8 @@ function renderFishing() {
   const badge = f.badge ? '<span class="tag ok">有咬钩</span>' : '<span class="tag">无</span>';
   const settle = f.settlement ? '<span class="tag ok">显示中</span>' : '<span class="tag">无</span>';
   const line = f.line ? `<span class="tag ${f.line==="red"?"no":"ok"}">${f.line}</span>` : '<span class="tag">-</span>';
-  const sub = f.substate || (f.enabled && f.mode === "semi" ? "OFF" : "观察");
+  const sub = (f.substate || (f.enabled && (f.mode === "semi" || f.mode === "full") ? "OFF" : "观察"))
+    + (f.route_key ? `/${f.route_key}` : "");
   const stop = f.stopped_reason ? `<span class="tag no">${f.stopped_reason}</span>` : "-";
   $("#fishingRow").innerHTML = `<td>${sub}</td><td>${view}</td>
     <td>${f.fish||0}${f.fish_best!=null?`(${f.fish_best})`:""}</td><td>${badge}</td>
@@ -227,6 +240,10 @@ async function loadFishingStats() {
     `<tr><td>${fmtTime(c.ts)}</td><td>${c.fish_name||"-"}</td><td>${c.minigame||"-"}</td>
      <td>${c.attempts}</td><td>${c.duration_s!=null?c.duration_s+"s":"-"}</td>
      <td>${c.success?'<span class="tag ok">成功</span>':'<span class="tag no">失败</span>'}</td></tr>`).join("");
+  const r = s.route || {};
+  $("#routeStatus").textContent = r.recording
+    ? "录制中：切到游戏沿海岸走一圈，完成后点「停止录制」"
+    : (r.route_exists ? "路线文件已存在（全自动需先录一圈）" : "尚未录制路线（全自动前请录制）");
 }
 function renderFerments() {
   if (!stateCache) return;
@@ -315,6 +332,9 @@ async function loadSettings() {
   $("#setTitle").value = s.game_title_keyword || "星布谷地";
   $("#setFishEstop").value = s.fishing_estop_hotkey || "ctrl+alt+l";
   $("#setFishAttempts").value = s.fishing_max_attempts ?? 3;
+  $("#setFishMouse").value = s.fishing_mouse_mode || "";
+  $("#setFishCatches").value = s.fishing_max_catches ?? 0;
+  $("#setFishMinutes").value = s.fishing_max_minutes ?? 0;
   $("#setPrivacy").checked = !!s.privacy_mode;
   $("#setAutoEat").checked = !!s.auto_eat;
   $("#setFishing").checked = !!s.fishing_enabled;
@@ -329,9 +349,11 @@ async function saveSettings() {
                     +$("#setOy").value + +$("#setOh").value],
       notify_lead_s: (+$("#setLead").value)*60, game_title_keyword:$("#setTitle").value,
       fishing_estop_hotkey:$("#setFishEstop").value, fishing_max_attempts:+$("#setFishAttempts").value,
+      fishing_mouse_mode:$("#setFishMouse").value.trim(),
+      fishing_max_catches:+$("#setFishCatches").value, fishing_max_minutes:+$("#setFishMinutes").value,
       privacy_mode:$("#setPrivacy").checked, auto_eat:$("#setAutoEat").checked,
       fishing_enabled:$("#setFishing").checked, fishing_mode:$("#fishingMode").value })});
-  alert("已保存。自动吃饭、浮层位置、钓鱼观察/半自动即时生效；热键、窗口标题关键字重启后生效。");
+  alert("已保存。自动吃饭、浮层位置、钓鱼观察/半自动/全自动即时生效；热键、窗口标题关键字重启后生效。");
 }
 async function importYaml() {
   const yaml = $("#importText").value.trim();
@@ -371,6 +393,15 @@ async function fishStop() {
 async function fishEstop() {
   await api("/api/fishing/estop", {method:"POST"}); refresh();
 }
+async function routeRecordStart() {
+  await api("/api/fishing/route/start", {method:"POST"});
+  $("#routeStatus").textContent = "录制中：切到游戏沿海岸走一圈，完成后点「停止录制」";
+}
+async function routeRecordStop() {
+  await api("/api/fishing/route/stop", {method:"POST"});
+  $("#routeStatus").textContent = "已请求停止（标记文件，录制进程下个轮询即退出）";
+  setTimeout(loadFishingStats, 1500);
+}
 $("#btnPause").onclick = togglePause;
 $("#btnAddF").onclick = addF;
 $("#btnRefreshDebug").onclick = refreshDebug;
@@ -380,6 +411,8 @@ $("#btnFishStart").onclick = fishStart;
 $("#btnFishStop").onclick = fishStop;
 $("#btnFishEstop").onclick = fishEstop;
 $("#btnFishRefresh").onclick = loadFishingStats;
+$("#btnRouteRecord").onclick = routeRecordStart;
+$("#btnRouteStop").onclick = routeRecordStop;
 $("#fishingMode").onchange = () => { if ($("#fishingMode").value !== "observe") $("#setFishing").checked = true; saveFishingTab(); refresh(); };
 $("#setFishing").onchange = () => { saveFishingTab(); refresh(); };
 $("#eSave").onclick = saveEdit; $("#eVerify").onclick = toggleVerify;
@@ -391,7 +424,7 @@ function onHash() {
   if (m) openEdit(decodeURIComponent(m[1]));
 }
 window.addEventListener("hashchange", onHash);
-loadSettings(); loadRecipes(); refresh(); onHash();
+loadSettings(); loadRecipes(); refresh(); loadFishingStats(); onHash();
 setInterval(refresh, 2000);
 </script>
 </body>

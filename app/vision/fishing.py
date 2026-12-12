@@ -49,6 +49,19 @@ DEFAULT_CALIB = {
     # 落点 reticle：水域内白色同心圆环（连通域可能为弧段）
     "reticle_min_area": 400,
     "reticle_max_area": 4000,
+    # 三期水缘安全网：角色周边水域占比（防掉水，非导航）
+    "surround_band": [820, 380, 1100, 740],
+    "surround_water_frac": 0.6,
+    "surround_land_frac": 0.08,
+    # 三期找鱼/抛竿/卡住参数
+    "fish_stable_frames": 3,
+    "fish_min_best_area": 800,
+    "cast_hold_s": 0.8,
+    "bite_wait_timeout_s": 15.0,
+    "stuck_region": [350, 300, 1570, 700],
+    "stuck_diff_thresh": 1.5,
+    "stuck_seconds": 3.0,
+    "recover_attempts": 3,
     # 模板
     "template_threshold": 0.75,
     "templates": {
@@ -147,6 +160,19 @@ class FishingVision:
             out.append({"x": x + rect[0], "y": y + rect[1], "w": w, "h": h,
                         "area": a, "fill": round(fill, 2)})
         return out
+
+    # ---------- 水缘安全网（三期） ----------
+    def water_edge(self, frame):
+        """角色周边水域占比判定：'deep'（临水危险）/ 'land'（无水离岸）/ 'ok'。
+        安全网用途：WALKING 时周边全是水说明要掉水/已下水，触发回退。"""
+        rect = self._c("surround_band")
+        water = cvdet.hsv_mask(frame, "water")[rect[1]:rect[3], rect[0]:rect[2]]
+        frac = float(water.mean())
+        if frac >= self._c("surround_water_frac"):
+            return "deep"
+        if frac <= self._c("surround_land_frac"):
+            return "land"
+        return "ok"
 
     # ---------- 落点 reticle ----------
     def reticle(self, frame):

@@ -221,7 +221,9 @@ def check_fishing() -> int:
     光标接管全部 release、Arbiter 互斥、会话/渔获入库。
     """
     from app.fishing import FishingController
-    from app.input import Arbiter
+    from app.input import Arbiter, SCANCODES
+
+    SCAN2KEY = {v: k.lower() for k, v in SCANCODES.items()}
 
     class Clock:
         def __init__(self):
@@ -239,12 +241,21 @@ def check_fishing() -> int:
             self.badge = False
             self.line = None
             self.settle = False
+            self.fishes = []
+            self.reticle_box = None
+            self.edge = "ok"
+            self.calib = {
+                "cast_hold_s": 0.8, "bite_wait_timeout_s": 15.0,
+                "fish_stable_frames": 3, "fish_min_best_area": 800,
+                "recover_attempts": 3, "stuck_region": [350, 300, 1570, 700],
+                "stuck_diff_thresh": 1.5, "stuck_seconds": 3.0,
+            }
 
         def view(self, frame):
             return self.cur_view
 
         def detect_fish(self, frame):
-            return []
+            return self.fishes
 
         def bite_badge(self, frame):
             return (10, 10, 60, 60) if self.badge else None
@@ -256,12 +267,17 @@ def check_fishing() -> int:
             return self.settle
 
         def reticle(self, frame):
-            return None
+            return self.reticle_box
+
+        def water_edge(self, frame):
+            return self.edge
 
     class StubInjector:
         def __init__(self, clock):
             self.clock = clock
             self.events = []
+            self.keys = []
+            self.moves = []
             self.left_held = False
             self.release_count = 0
 
@@ -287,18 +303,26 @@ def check_fishing() -> int:
             self.left_held = False
 
         def key_down(self, s):
+            self.keys.append((round(self.clock.time(), 1), "down",
+                              SCAN2KEY.get(int(s), "?")))
             return True
 
         def key_up(self, s):
+            self.keys.append((round(self.clock.time(), 1), "up",
+                              SCAN2KEY.get(int(s), "?")))
             return True
 
         def key_tap(self, s, hold_ms=180):
             return True
 
         def move_absolute(self, x, y):
+            self.moves.append((round(self.clock.time(), 1), "abs",
+                               round(x), round(y)))
             return True
 
         def move_relative(self, dx, dy):
+            self.moves.append((round(self.clock.time(), 1), "rel",
+                               round(dx), round(dy)))
             return True
 
     class StubStore:
@@ -543,8 +567,190 @@ def check_fishing() -> int:
         fail("fishing 持锁时 autoeat._press 未拒绝")
     arb2.release("fishing")
 
+    # ================= 三期：全自动（mode=full）离线组 =================
+    import numpy as np
+    np_frame = np.zeros((760, 1600, 4), dtype=np.uint8)  # stuck_region 范围内
+    ROUTE = {"name": "t", "fps": 10, "loop": True,
+             "steps": [{"hold": "w", "dur": 0.6}, {"hold": "d", "dur": 0.3}]}
+    FISH = [{"x": 800, "y": 300, "w": 60, "h": 40, "area": 1500, "fill": 0.6}]
+
+    def run_f(ctl, clock, n=1):
+        for _ in range(n):
+            clock.advance(0.2)
+            ctl.tick(np_frame)
+
+    def build_full(vis, inj, store, **over):
+        kw = dict(mode=lambda: "full", route=ROUTE, mouse_mode="absolute",
+                  game_rect=lambda: (0, 0, 1920, 1080))
+        kw.update(over)
+        return build(clock, vis, inj, store, **kw)
+
+    # ---- 11) 路线按键时间线 + 找鱼→瞄准→抛竿→咬钩→收线→结算→回巡游 ----
+    clock, vis, inj, store = Clock(), StubVision(), StubInjector(Clock()), StubStore()
+    inj.clock = clock
+    ctl = build_full(vis, inj, store)
+    ctl.start("full")
+    run_f(ctl, clock, 3)     # t=0.2 入 WALKING；t=0.4 起按 w
+    if ctl.state != "WALKING" or inj.keys != [(0.4, "down", "w")]:
+        fail(f"路线按键时间线不对: state={ctl.state} keys={inj.keys[:4]}")
+    run_f(ctl, clock, 1)     # t=0.8：w 段(0.6s)走完切 d
+    if inj.keys[-2:] != [(0.8, "up", "w"), (0.8, "down", "d")]:
+        fail(f"路线切段不对: keys={inj.keys}")
+    vis.fishes = FISH
+    run_f(ctl, clock, 3)     # 鱼稳定 3 帧 → APPROACH（松 WASD）
+    if ctl.state != "APPROACH" or ("up", "d") not in \
+            [(op, k) for _, op, k in inj.keys]:
+        fail(f"鱼稳定未进 APPROACH: state={ctl.state} keys={inj.keys}")
+    vis.reticle_box = (800, 280, 40, 40)   # 中心(820,300)，偏差<80px
+    run_f(ctl, clock, 1)     # reticle 套住 → CASTING（left down）
+    if ctl.state != "CASTING" or inj.events[-1] != (round(clock.t, 1), "down"):
+        fail(f"未抛竿: state={ctl.state} events={inj.events} moves={inj.moves}")
+    if not inj.moves or inj.moves[-1][2:] != (830, 320):
+        fail(f"光标未瞄准鱼中心: moves={inj.moves}")
+    run_f(ctl, clock, 4)     # 0.8s 后松键 → WAIT_BITE
+    if ctl.state != "WAIT_BITE" or inj.events[-1] != (round(clock.t, 1), "up"):
+        fail(f"抛竿时序错: state={ctl.state} events={inj.events}")
+    vis.badge = True
+    run_f(ctl, clock, 2)     # 真咬钩稳定 2 帧 → 接管
+    if ctl.state != "REEL_NORMAL":
+        fail(f"WAIT_BITE 未接管: state={ctl.state}")
+    vis.cur_view = "horizon"
+    vis.badge = False
+    vis.line = "white"
+    run_f(ctl, clock, 2)
+    vis.settle = True
+    run_f(ctl, clock, 1)
+    if ctl.state != "CATCH" or ctl.session_catches != 1:
+        fail(f"结算未记录: state={ctl.state} catches={ctl.session_catches}")
+    vis.settle = False
+    run_f(ctl, clock, 3)     # 横幅消失 → full 回 WALKING
+    if ctl.state != "WALKING" or ctl.attempts != 0:
+        fail(f"全自动结算后未回巡游: state={ctl.state} attempts={ctl.attempts}")
+    if not store.catches or not store.catches[-1]["success"]:
+        fail(f"全自动渔获未入库: {store.catches}")
+
+    # ---- 12) 咬钩超时重抛：3 次无咬 → 弃鱼回 WALKING，attempts 归零 ----
+    clock, vis, inj, store = Clock(), StubVision(), StubInjector(Clock()), StubStore()
+    inj.clock = clock
+    vis.calib.update({"cast_hold_s": 0.2, "bite_wait_timeout_s": 0.5})
+    vis.fishes = FISH
+    vis.reticle_box = (800, 280, 40, 40)
+    ctl = build_full(vis, inj, store)
+    ctl.start("full")
+    run_f(ctl, clock, 3)     # WALKING（鱼 streak 2）
+    run_f(ctl, clock, 4)     # APPROACH→CASTING（含浮点边界 1 帧）→WAIT_BITE
+    if ctl.state != "WAIT_BITE":
+        fail(f"未进入等待咬钩: state={ctl.state}")
+    for i in range(3):
+        run_f(ctl, clock, 2)     # 超时 → 重抛
+        if ctl.state not in ("APPROACH", "CASTING", "WAIT_BITE"):
+            fail(f"第{i+1}次超时后状态错: state={ctl.state}")
+    run_f(ctl, clock, 3)     # 第 3 次超时 → 弃鱼回 WALKING
+    if ctl.state != "WALKING" or ctl.attempts != 0 or ctl.session_fails != 3:
+        fail(f"3 次无咬未弃鱼: state={ctl.state} attempts={ctl.attempts} "
+             f"fails={ctl.session_fails}")
+
+    # ---- 13) 卡住→RECOVER 恢复链→再卡→STOPPED(stuck) ----
+    clock, vis, inj, store = Clock(), StubVision(), StubInjector(Clock()), StubStore()
+    inj.clock = clock
+    vis.calib.update({"stuck_seconds": 0.2, "recover_attempts": 1})
+    ctl = build_full(vis, inj, store)
+    ctl.start("full")
+    for _ in range(30):      # 静止帧：卡住→RECOVER(1.4s)→再卡→停止
+        clock.advance(0.2)
+        ctl.tick(np_frame)
+        if ctl.state == "STOPPED":
+            break
+    ops = [(op, k) for _, op, k in inj.keys]
+    for k in ("s", "a", "d", "w"):
+        if ("down", k) not in ops or ("up", k) not in ops:
+            fail(f"RECOVER 缺按键 {k}: keys={inj.keys}")
+    if ctl.state != "STOPPED" or ctl.stopped_reason != "stuck" \
+            or inj.release_count < 1:
+        fail(f"卡住恢复失败未停止: state={ctl.state} "
+             f"reason={ctl.stopped_reason} rel={inj.release_count}")
+
+    # ---- 14) 水缘安全网：周边全水 → RECOVER ----
+    clock, vis, inj, store = Clock(), StubVision(), StubInjector(Clock()), StubStore()
+    inj.clock = clock
+    vis.calib.update({"stuck_seconds": 99.0})
+    vis.edge = "deep"
+    ctl = build_full(vis, inj, store)
+    ctl.start("full")
+    run_f(ctl, clock, 2)     # t=0.2 入 WALKING；t=0.4 水缘触发 → RECOVER
+    if ctl.state != "RECOVER":
+        fail(f"贴水未触发恢复: state={ctl.state} keys={inj.keys}")
+    run_f(ctl, clock, 1)
+    if ("down", "s") not in [(op, k) for _, op, k in inj.keys]:
+        fail(f"恢复链未按 S 后退: keys={inj.keys}")
+    vis.edge = "ok"
+    for _ in range(15):
+        run_f(ctl, clock, 1)
+        if ctl.state == "WALKING":
+            break
+    if ctl.state != "WALKING":
+        fail(f"恢复后未回巡游: state={ctl.state}")
+
+    # ---- 15) 连续离岸 → STOPPED(coast_lost) ----
+    clock, vis, inj, store = Clock(), StubVision(), StubInjector(Clock()), StubStore()
+    inj.clock = clock
+    vis.calib.update({"stuck_seconds": 99.0})
+    vis.edge = "land"
+    ctl = build_full(vis, inj, store)
+    ctl.start("full")
+    run_f(ctl, clock, 16)
+    if ctl.state != "STOPPED" or ctl.stopped_reason != "coast_lost" \
+            or inj.release_count < 1:
+        fail(f"离岸未停止: state={ctl.state} reason={ctl.stopped_reason}")
+
+    # ---- 16) 渔获上限：1 条后 STOPPED(limit) ----
+    clock, vis, inj, store = Clock(), StubVision(), StubInjector(Clock()), StubStore()
+    inj.clock = clock
+    vis.fishes = FISH
+    vis.reticle_box = (800, 280, 40, 40)
+    ctl = build_full(vis, inj, store, catch_limit=1)
+    ctl.start("full")
+    run_f(ctl, clock, 3)
+    vis.fishes = FISH
+    run_f(ctl, clock, 3)
+    run_f(ctl, clock, 1)
+    run_f(ctl, clock, 4)
+    vis.badge = True
+    run_f(ctl, clock, 2)
+    vis.cur_view = "horizon"
+    vis.badge = False
+    vis.line = "white"
+    run_f(ctl, clock, 2)
+    vis.settle = True
+    run_f(ctl, clock, 1)
+    if ctl.state != "CATCH" or ctl.session_catches != 1:
+        fail(f"结算未记录: state={ctl.state} catches={ctl.session_catches}")
+    run_f(ctl, clock, 1)     # 次帧 tick 顶部查上限 → STOPPED(limit)
+    if ctl.state != "STOPPED" or ctl.stopped_reason != "limit" \
+            or ctl.session_catches != 1:
+        fail(f"渔获上限未停止: state={ctl.state} reason={ctl.stopped_reason} "
+             f"catches={ctl.session_catches}")
+
+    # ---- 17) 无路线 / 鼠标模式未配置：安全停止 ----
+    clock, vis, inj, store = Clock(), StubVision(), StubInjector(Clock()), StubStore()
+    inj.clock = clock
+    ctl = build_full(vis, inj, store, route={"steps": []})
+    ctl.start("full")
+    run_f(ctl, clock, 1)
+    if ctl.state != "STOPPED" or ctl.stopped_reason != "no_route":
+        fail(f"无路线未停止: state={ctl.state} reason={ctl.stopped_reason}")
+    clock, vis, inj, store = Clock(), StubVision(), StubInjector(Clock()), StubStore()
+    inj.clock = clock
+    vis.fishes = FISH
+    ctl = build_full(vis, inj, store, mouse_mode="")
+    ctl.start("full")
+    run_f(ctl, clock, 6)
+    if ctl.state != "STOPPED" or ctl.stopped_reason != "mouse_mode":
+        fail(f"鼠标模式未配置未停止: state={ctl.state} "
+             f"reason={ctl.stopped_reason}")
+
     print(f"[{'PASS' if ok else 'FAIL'}] 钓鱼控制器离线（高级节奏/普通按住/失败/急停/前台/父态/"
-          f"力量让位/光标接管/互斥）")
+          f"力量让位/光标接管/互斥/全自动路线/抛竿/卡住恢复/水缘/上限）")
     return 0 if ok else 1
 
 

@@ -1,4 +1,7 @@
 """FastAPI 控制台，只绑 127.0.0.1。"""
+import shutil
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -6,14 +9,26 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse
 
+if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+    ROOT = Path(sys._MEIPASS)
+else:
+    ROOT = Path(__file__).resolve().parents[1]
+
 STATIC = Path(__file__).resolve().parent / "static"
 
 FIELDS = ("name", "tier", "utensil", "stamina", "effect", "dish_quality",
           "free_cooking", "slots", "aliases", "examples")
 
+_route_proc = None
+_route_stop_file = None
 
-def create_app(ctx: dict, store, ferment):
+
+def create_app(ctx: dict, store, ferment, data_dir=None):
     app = FastAPI(title="星布谷地助手")
+    if data_dir is None:
+        data_dir = Path(ctx.get("data_dir") or (ROOT / "data"))
+    else:
+        data_dir = Path(data_dir)
 
     # ---------- 状态 ----------
     @app.get("/api/state")
@@ -156,7 +171,46 @@ def create_app(ctx: dict, store, ferment):
             "controller": ctl.stats() if ctl else None,
             "sessions": store.get_fishing_sessions(20),
             "catches": store.get_fishing_catches(limit=50),
+            "route": _route_status(),
         }
+
+    # ---------- 路线录制（三期，子进程零注入只读键盘） ----------
+    @app.post("/api/fishing/route/start")
+    def route_record_start():
+        global _route_proc, _route_stop_file
+        if _route_proc is not None and _route_proc.poll() is None:
+            raise HTTPException(409, "录制已在运行")
+        script = ROOT / "scripts" / "record_route.py"
+        if not script.is_file():
+            raise HTTPException(500, "找不到 scripts/record_route.py")
+        tmp = data_dir / ".tmp"
+        tmp.mkdir(parents=True, exist_ok=True)
+        _route_stop_file = str(tmp / "route_record.stop")
+        python = sys.executable if not getattr(sys, "frozen", False) \
+            else (shutil.which("python") or "python")
+        out = str(data_dir / "fishing" / "route.json")
+        try:
+            _route_proc = subprocess.Popen(
+                [python, str(script), "--out", out,
+                 "--stop-file", _route_stop_file])
+        except Exception as e:
+            raise HTTPException(500, f"启动录制失败: {e}")
+        return {"ok": True}
+
+    @app.post("/api/fishing/route/stop")
+    def route_record_stop():
+        global _route_proc, _route_stop_file
+        if _route_stop_file:
+            try:
+                Path(_route_stop_file).write_text("stop", encoding="utf-8")
+            except Exception as e:
+                raise HTTPException(500, f"写入停止标记失败: {e}")
+        return {"ok": True}
+
+    def _route_status():
+        running = _route_proc is not None and _route_proc.poll() is None
+        return {"recording": running,
+                "route_exists": (data_dir / "fishing" / "route.json").is_file()}
 
     # ---------- 调试 ----------
     @app.get("/api/debug")
@@ -192,6 +246,14 @@ def create_app(ctx: dict, store, ferment):
             ctl = ctx.get("fishing_controller")
             if ctl:
                 ctl.max_attempts = int(body["fishing_max_attempts"])
+        if "fishing_max_catches" in body:
+            ctl = ctx.get("fishing_controller")
+            if ctl:
+                ctl.catch_limit = int(body["fishing_max_catches"])
+        if "fishing_max_minutes" in body:
+            ctl = ctx.get("fishing_controller")
+            if ctl:
+                ctl.minute_limit = float(body["fishing_max_minutes"])
         if "overlay_rect" in body:
             r = body["overlay_rect"]
             if (isinstance(r, (list, tuple)) and len(r) == 4

@@ -75,6 +75,8 @@ DEFAULT_CONFIG = {
     "fishing_estop_hotkey": "ctrl+alt+l",
     "fishing_max_attempts": 3,
     "fishing_mouse_mode": "",
+    "fishing_max_catches": 0,
+    "fishing_max_minutes": 0,
     "notify_lead_s": 0,
     "privacy_mode": False,
     "port": 8410,
@@ -167,6 +169,11 @@ class Assistant:
             max_attempts=int(self.cfg.get("fishing_max_attempts") or 3),
             fps=8,
             ocr=self.ocr,
+            route=self._load_route(),
+            mouse_mode=str(self.cfg.get("fishing_mouse_mode") or ""),
+            catch_limit=int(self.cfg.get("fishing_max_catches") or 0),
+            minute_limit=float(self.cfg.get("fishing_max_minutes") or 0),
+            game_rect=lambda: (self.capture.foreground or {}).get("rect"),
         )
         self.autoeat = AutoEat(self.ocr, self.store,
                                enabled=lambda: bool(self.ctx.get("auto_eat_enabled")),
@@ -184,9 +191,19 @@ class Assistant:
         self.overlay.signals.hotkey.connect(self._on_hotkey)
         self.overlay.signals.quit.connect(self.app.quit)
         self.hotkeys = Hotkeys(int(self.overlay.winId()))
-        self.web = create_app(self.ctx, self.store, self.ferment)
+        self.web = create_app(self.ctx, self.store, self.ferment,
+                              data_dir=self.data_dir)
 
     # ---------- 知识库 ----------
+    def _load_route(self) -> dict:
+        path = self.data_dir / "fishing" / "route.json"
+        if not path.is_file():
+            return {}
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
     def _load_recipes(self, force=False) -> int:
         if not self.recipes_yaml.exists():
             self._rebuild_pool()
@@ -323,7 +340,8 @@ class Assistant:
                          "badge": False, "line": None, "settlement": False,
                          "reticle": None, "reel_active": False})
             return
-        if info.get("mode") == "semi" and ctl is not None and ctl.state != "OFF":
+        if info.get("mode") in ("semi", "full") and ctl is not None \
+                and ctl.state != "OFF":
             info.update(ctl.stats())
             return
         if state != "IDLE":

@@ -1,0 +1,31 @@
+{
+  "sky_band": [400, 50, 1500, 250],
+  "sky_s_max": 170.0,
+  "sky_v_min": 180.0,
+  "reel_red_region": [250, 250, 1450, 800],
+  "reel_yellow_region": [480, 250, 1450, 800],
+  "reel_white_region": [450, 300, 1400, 750],
+  "line_red_area": 1000,
+  "line_yellow_area": 1000,
+  "line_white_area": 1200,
+  "water_region": [300, 100, 1700, 700],
+  "badge_min_area": 2500,
+  "badge_w_range": [40, 130],
+  "badge_h_range": [40, 130],
+  "badge_fill_min": 0.5,
+  "settlement_rect": [40, 540, 380, 720],
+  "settlement_white_area": 800,
+  "settlement_beige_area": 1500,
+  "fish_min_area": 200,
+  "fish_max_area": 20000,
+  "fish_fill_min": 0.25,
+  "fish_v_margin": 25.0,
+  "reticle_min_area": 400,
+  "reticle_max_area": 4000,
+  "template_threshold": 0.75,
+  "templates": {
+    "bite_badge": "bite_badge.png",
+    "fish_big": "fish_big.png",
+    "reticle": "reticle.png"
+  }
+}

@@ -58,6 +58,7 @@ a { color:var(--blue); }
 <nav>
   <button data-tab="recipes" class="active">菜谱</button>
   <button data-tab="ferments">配肥</button>
+  <button data-tab="fishing">钓鱼</button>
   <button data-tab="debug">调试</button>
   <button data-tab="settings">设置</button>
 </nav>
@@ -82,6 +83,15 @@ a { color:var(--blue); }
     </div>
     <table><thead><tr><th>状态</th><th>剩余</th><th>总时长</th><th>开始于</th><th>来源</th><th></th></tr></thead>
       <tbody id="fermentRows"></tbody></table>
+  </section>
+  <section id="tab-fishing" class="tab">
+    <div class="toolbar">
+      <label><input type="checkbox" id="setFishing"> 钓鱼观察（一期：仅识别与提示，不进行任何操作）</label>
+      <select id="fishingMode"><option value="observe">观察</option></select>
+    </div>
+    <table><thead><tr><th>视图</th><th>鱼数量</th><th>最大鱼面积</th><th>咬钩徽章</th><th>收线状态</th><th>结算横幅</th><th>落点准星</th></tr></thead>
+      <tbody><tr id="fishingRow"></tr></tbody></table>
+    <p style="color:var(--dim)">观察结果实时来自游戏画面识别；未启用时全部为空。待机状态下才刷新。</p>
   </section>
   <section id="tab-debug" class="tab">
     <div class="toolbar"><button id="btnRefreshDebug">刷新</button></div>
@@ -174,6 +184,18 @@ function renderHeader() {
       (ae.last_press ? ` 上次按Z ${fmtTime(ae.last_press)}` : "")
     : "";
 }
+function renderFishing() {
+  if (!stateCache) return;
+  const f = stateCache.fishing || {};
+  const view = f.view === "horizon" ? "平视（收线）" : f.view === "overhead" ? "俯视（等待）" : "-";
+  const badge = f.badge ? '<span class="tag ok">有咬钩</span>' : '<span class="tag">无</span>';
+  const settle = f.settlement ? '<span class="tag ok">显示中</span>' : '<span class="tag">无</span>';
+  const reticle = f.reticle ? '<span class="tag ok">有</span>' : '<span class="tag">无</span>';
+  const line = f.line ? `<span class="tag ${f.line==="red"?"no":"ok"}">${f.line}</span>` : '<span class="tag">-</span>';
+  $("#fishingRow").innerHTML = `<td>${view}</td><td>${f.fish||0}</td>
+    <td>${f.fish_best != null ? f.fish_best : "-"}</td><td>${badge}</td><td>${line}</td>
+    <td>${settle}</td><td>${reticle}</td>`;
+}
 function renderFerments() {
   if (!stateCache) return;
   const rows = stateCache.ferments || [];
@@ -261,6 +283,8 @@ async function loadSettings() {
   $("#setTitle").value = s.game_title_keyword || "星布谷地";
   $("#setPrivacy").checked = !!s.privacy_mode;
   $("#setAutoEat").checked = !!s.auto_eat;
+  $("#setFishing").checked = !!s.fishing_enabled;
+  $("#fishingMode").value = s.fishing_mode || "observe";
 }
 async function saveSettings() {
   await api("/api/settings", { method:"PUT", headers:{"Content-Type":"application/json"},
@@ -270,8 +294,9 @@ async function saveSettings() {
                     +$("#setOx").value + +$("#setOw").value,
                     +$("#setOy").value + +$("#setOh").value],
       notify_lead_s: (+$("#setLead").value)*60, game_title_keyword:$("#setTitle").value,
-      privacy_mode:$("#setPrivacy").checked, auto_eat:$("#setAutoEat").checked })});
-  alert("已保存。自动吃饭、浮层位置即时生效；热键、窗口标题关键字重启后生效。");
+      privacy_mode:$("#setPrivacy").checked, auto_eat:$("#setAutoEat").checked,
+      fishing_enabled:$("#setFishing").checked, fishing_mode:$("#fishingMode").value })});
+  alert("已保存。自动吃饭、浮层位置、钓鱼观察即时生效；热键、窗口标题关键字重启后生效。");
 }
 async function importYaml() {
   const yaml = $("#importText").value.trim();
@@ -281,7 +306,7 @@ async function importYaml() {
   $("#importText").value = "";
   alert(`已导入 ${r.imported} 条`); loadRecipes();
 }
-async function refresh() { stateCache = await api("/api/state"); renderHeader(); renderFerments(); }
+async function refresh() { stateCache = await api("/api/state"); renderHeader(); renderFerments(); renderFishing(); }
 async function togglePause() {
   await api("/api/settings", { method:"PUT", headers:{"Content-Type":"application/json"},
     body: JSON.stringify({paused_override: !stateCache.paused}) });

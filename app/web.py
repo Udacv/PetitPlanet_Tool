@@ -29,6 +29,7 @@ def create_app(ctx: dict, store, ferment):
             "snap": cur.as_dict() if cur else None,
             "ocr": ctx.get("ocr_stats"),
             "auto_eat": ctx.get("auto_eat", {}),
+            "fishing": ctx.get("fishing", {}),
             "ferments": [
                 {**j, "remaining_s": max(0.0, (j["ends_at"] or now) - now) if j["status"] == "active" else None}
                 for j in store.get_ferments()
@@ -131,6 +132,10 @@ def create_app(ctx: dict, store, ferment):
             ctx["paused_override"] = bool(body["paused_override"])
         if "auto_eat" in body:
             ctx["auto_eat_enabled"] = bool(body["auto_eat"])
+        if "fishing_enabled" in body:
+            ctx["fishing"]["enabled"] = bool(body["fishing_enabled"])
+        if "fishing_mode" in body:
+            ctx["fishing"]["mode"] = str(body["fishing_mode"])
         if "overlay_rect" in body:
             r = body["overlay_rect"]
             if (isinstance(r, (list, tuple)) and len(r) == 4

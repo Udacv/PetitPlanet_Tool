@@ -55,6 +55,7 @@ from app.state import StateMachine
 from app.store import Store
 from app.tray import Tray
 from app.vision.ocr import Ocr
+from app.vision.fishing import FishingVision
 from app.vision.perceive import match_recipe, match_recipe_any, perceive
 from app.web import create_app
 
@@ -70,6 +71,8 @@ DEFAULT_CONFIG = {
     "privacy_mode": False,
     "port": 8410,
     "auto_eat": False,
+    "fishing_enabled": False,
+    "fishing_mode": "observe",
 }
 SETTING_KEYS = set(DEFAULT_CONFIG)
 
@@ -103,6 +106,12 @@ class Assistant:
             "debug_ring": [], "ocr_stats": {},
             "auto_eat_enabled": bool(self.cfg.get("auto_eat")),
             "auto_eat": {},
+            "fishing": {
+                "enabled": bool(self.cfg.get("fishing_enabled")),
+                "mode": self.cfg.get("fishing_mode", "observe"),
+                "view": None, "fish": 0, "fish_best": None, "badge": False,
+                "line": None, "settlement": False, "reticle": None,
+            },
         }
         self.pool_by_tier = {}
         self._last_interact_raw = ""
@@ -117,6 +126,7 @@ class Assistant:
         self.autoeat = AutoEat(self.ocr, self.store,
                                enabled=lambda: bool(self.ctx.get("auto_eat_enabled")),
                                notify=self.tray.notify)
+        self.fishing_vision = FishingVision()
         self._load_recipes()
         self.app = QApplication(sys.argv)
         self.overlay = Overlay(tuple(self.cfg["overlay_rect"]), {HOTKEY_EDIT, HOTKEY_TOGGLE},
@@ -203,6 +213,7 @@ class Assistant:
             "meal": self.autoeat.last_meal_raw,
             "last_press": self.autoeat.last_press_at,
         }
+        self._observe_fishing(frame, state)
 
         if changed and prev == "FERT_UI":
             ret = self.ferment.on_fert_ui_closed()
@@ -250,6 +261,32 @@ class Assistant:
             "errors": snap.errors,
         })
         del ring[:-50]
+
+    # ---------- 钓鱼观察（一期：纯识别，零注入） ----------
+    def _observe_fishing(self, frame, state):
+        info = self.ctx["fishing"]
+        if not info.get("enabled") or state != "IDLE":
+            info.update({"view": None, "fish": 0, "fish_best": None,
+                         "badge": False, "line": None, "settlement": False,
+                         "reticle": None})
+            return
+        view = self.fishing_vision.view(frame)
+        fish = self.fishing_vision.detect_fish(frame)
+        if view == "horizon":
+            badge, line, reticle = None, self.fishing_vision.line_state(frame), None
+        else:
+            badge = self.fishing_vision.bite_badge(frame)
+            line = None
+            reticle = self.fishing_vision.reticle(frame)
+        info.update({
+            "view": view,
+            "fish": len(fish),
+            "fish_best": max((f["area"] for f in fish), default=None),
+            "badge": bool(badge),
+            "line": line,
+            "settlement": self.fishing_vision.settlement(frame),
+            "reticle": bool(reticle),
+        })
 
     def _worker(self):
         while not self.exit_event.is_set():

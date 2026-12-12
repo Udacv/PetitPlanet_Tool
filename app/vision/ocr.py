@@ -7,6 +7,12 @@ class Ocr:
         self._engine = None
         self._cache = {}
 
+    def _put(self, key, value):
+        # 缓存上限：钓鱼高频帧若误入缓存会无限膨胀，超限逐出最旧条目
+        if len(self._cache) >= 512:
+            self._cache.pop(next(iter(self._cache)))
+        self._cache[key] = value
+
     def _get_engine(self):
         if self._engine is None:
             from rapidocr_onnxruntime import RapidOCR
@@ -29,7 +35,7 @@ class Ocr:
         lines.sort(key=lambda t: (round(t[1] / 8), t[0]))
         out = [(c, t) for _, _, c, t in lines]
         if cache_key is not None:
-            self._cache[cache_key] = out
+            self._put(cache_key, out)
         return out
 
     def stats(self):
@@ -45,5 +51,5 @@ class Ocr:
         result, _ = self._get_engine()(bgr, use_det=False, use_cls=False)
         out = [(float(s), str(t)) for t, s in (result or [])]
         if cache_key is not None:
-            self._cache[cache_key] = out
+            self._put(cache_key, out)
         return out

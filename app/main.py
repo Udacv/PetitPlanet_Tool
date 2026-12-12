@@ -2,6 +2,7 @@
 import argparse
 import ctypes
 import json
+import re
 import struct
 import subprocess
 import sys
@@ -49,7 +50,9 @@ from PySide6.QtWidgets import QApplication
 from app.capture import Capture
 from app.autoeat import AutoEat
 from app.ferment import FermentManager
+from app.fishing import FishingController
 from app.hotkey import Hotkeys
+from app.input import Arbiter, Injector
 from app.overlay import Overlay
 from app.state import StateMachine
 from app.store import Store
@@ -59,7 +62,9 @@ from app.vision.fishing import FishingVision
 from app.vision.perceive import match_recipe, match_recipe_any, perceive
 from app.web import create_app
 
-HOTKEY_EDIT, HOTKEY_TOGGLE = 1, 2
+HOTKEY_EDIT, HOTKEY_TOGGLE, HOTKEY_FISH_STOP = 1, 2, 3
+
+_DIGIT_RE = re.compile(r"\d+")
 
 DEFAULT_CONFIG = {
     "game_title_keyword": "星布谷地",
@@ -67,6 +72,9 @@ DEFAULT_CONFIG = {
     "overlay_rect": [1170, 235, 1610, 615],
     "hotkey_edit": "ctrl+alt+j",
     "hotkey_toggle": "ctrl+alt+h",
+    "fishing_estop_hotkey": "ctrl+alt+l",
+    "fishing_max_attempts": 3,
+    "fishing_mouse_mode": "",
     "notify_lead_s": 0,
     "privacy_mode": False,
     "port": 8410,
@@ -111,6 +119,7 @@ class Assistant:
                 "mode": self.cfg.get("fishing_mode", "observe"),
                 "view": None, "fish": 0, "fish_best": None, "badge": False,
                 "line": None, "settlement": False, "reticle": None,
+                "substate": None, "reel_active": False,
             },
         }
         self.pool_by_tier = {}
@@ -123,15 +132,55 @@ class Assistant:
                          icon_path=str(data_dir / "icon.ico"))
         self.ferment = FermentManager(self.store, notify=self.tray.notify,
                                       lead_s=float(self.cfg["notify_lead_s"] or 0))
+        self.arbiter = Arbiter()
+        self.fishing_vision = FishingVision()
+
+        def _fishing_guard():
+            ctl = self.fishing_controller
+            return (self.ctx["fishing"].get("enabled")
+                    and self.ctx["fishing"].get("mode") in ("semi", "full")
+                    and not self.capture.paused
+                    and not self.ctx.get("paused_override")
+                    and self.sm.state == "IDLE"
+                    and not (ctl is not None and ctl.estop_flagged))
+
+        def _fish_strength():
+            m = _DIGIT_RE.search(str(self.ctx["auto_eat"].get("strength") or ""))
+            return int(m.group()) if m else None
+
+        def _fish_meal():
+            m = _DIGIT_RE.search(str(self.ctx["auto_eat"].get("meal") or ""))
+            return int(m.group()) if m else None
+
+        self.fishing_controller = FishingController(
+            vision=self.fishing_vision,
+            injector=Injector(guard=_fishing_guard),
+            arbiter=self.arbiter,
+            store=self.store,
+            notify=self.tray.notify,
+            enabled=lambda: bool(self.ctx["fishing"].get("enabled")),
+            mode=lambda: str(self.ctx["fishing"].get("mode", "observe")),
+            paused=lambda: self.capture.paused or bool(self.ctx.get("paused_override")),
+            parent_state=lambda: self.ctx.get("state", "IDLE"),
+            strength=_fish_strength,
+            meal=_fish_meal,
+            max_attempts=int(self.cfg.get("fishing_max_attempts") or 3),
+            fps=8,
+            ocr=self.ocr,
+        )
         self.autoeat = AutoEat(self.ocr, self.store,
                                enabled=lambda: bool(self.ctx.get("auto_eat_enabled")),
-                               notify=self.tray.notify)
-        self.fishing_vision = FishingVision()
+                               notify=self.tray.notify,
+                               arbiter=self.arbiter,
+                               reel_active=lambda: bool(
+                                   self.ctx["fishing"].get("reel_active")))
         self._load_recipes()
         self.app = QApplication(sys.argv)
-        self.overlay = Overlay(tuple(self.cfg["overlay_rect"]), {HOTKEY_EDIT, HOTKEY_TOGGLE},
+        self.overlay = Overlay(tuple(self.cfg["overlay_rect"]),
+                               {HOTKEY_EDIT, HOTKEY_TOGGLE, HOTKEY_FISH_STOP},
                                icons_dir=data_dir / "icons")
         self.ctx["overlay"] = self.overlay
+        self.ctx["fishing_controller"] = self.fishing_controller
         self.overlay.signals.hotkey.connect(self._on_hotkey)
         self.overlay.signals.quit.connect(self.app.quit)
         self.hotkeys = Hotkeys(int(self.overlay.winId()))
@@ -166,6 +215,9 @@ class Assistant:
         elif hid == HOTKEY_EDIT:
             rid = self.ctx.get("current_recipe_id")
             self._open_console(f"/#/recipe/{rid}" if rid else "/")
+        elif hid == HOTKEY_FISH_STOP:
+            self.fishing_controller.estop()
+            self.tray.notify("钓鱼急停已触发，输入已全部释放")
 
     def _open_console(self, path="/"):
         webbrowser.open(f"http://127.0.0.1:{self.cfg['port']}{path}")
@@ -262,13 +314,22 @@ class Assistant:
         })
         del ring[:-50]
 
-    # ---------- 钓鱼观察（一期：纯识别，零注入） ----------
+    # ---------- 钓鱼（二期：半自动小游戏接管；观察模式走主线程被动识别） ----------
     def _observe_fishing(self, frame, state):
         info = self.ctx["fishing"]
-        if not info.get("enabled") or state != "IDLE":
-            info.update({"view": None, "fish": 0, "fish_best": None,
+        ctl = self.fishing_controller
+        if not info.get("enabled"):
+            info.update({"substate": None, "view": None, "fish": 0, "fish_best": None,
                          "badge": False, "line": None, "settlement": False,
-                         "reticle": None})
+                         "reticle": None, "reel_active": False})
+            return
+        if info.get("mode") == "semi" and ctl is not None and ctl.state != "OFF":
+            info.update(ctl.stats())
+            return
+        if state != "IDLE":
+            info.update({"substate": None, "view": None, "fish": 0, "fish_best": None,
+                         "badge": False, "line": None, "settlement": False,
+                         "reticle": None, "reel_active": False})
             return
         view = self.fishing_vision.view(frame)
         fish = self.fishing_vision.detect_fish(frame)
@@ -279,6 +340,7 @@ class Assistant:
             line = None
             reticle = self.fishing_vision.reticle(frame)
         info.update({
+            "substate": None,
             "view": view,
             "fish": len(fish),
             "fish_best": max((f["area"] for f in fish), default=None),
@@ -286,6 +348,7 @@ class Assistant:
             "line": line,
             "settlement": self.fishing_vision.settlement(frame),
             "reticle": bool(reticle),
+            "reel_active": False,
         })
 
     def _worker(self):
@@ -330,11 +393,14 @@ class Assistant:
             print("警告：纠错热键注册失败（可能被占用）")
         if not self.hotkeys.register(HOTKEY_TOGGLE, self.cfg["hotkey_toggle"]):
             print("警告：显隐热键注册失败（可能被占用）")
+        if not self.hotkeys.register(HOTKEY_FISH_STOP, self.cfg["fishing_estop_hotkey"]):
+            print("警告：钓鱼急停热键注册失败（可能被占用）")
         _startup_log("run: hotkeys ok")
         self.tray.start()
         _startup_log("run: tray ok")
         self.capture.start()
         _startup_log("run: capture ok")
+        self.fishing_controller.start_thread(self.capture)
         threading.Thread(target=self._worker, daemon=True, name="perceive").start()
         threading.Thread(target=self._serve, daemon=True, name="web").start()
         print(f"控制台: http://127.0.0.1:{self.cfg['port']}")
@@ -355,6 +421,7 @@ class Assistant:
 
     def _shutdown(self):
         self.exit_event.set()
+        self.fishing_controller.stop_thread()
         self.capture.stop()
         self.hotkeys.unregister_all()
         self.tray.stop()

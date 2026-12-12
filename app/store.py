@@ -37,6 +37,27 @@ CREATE TABLE IF NOT EXISTS settings(
     key TEXT PRIMARY KEY,
     value TEXT
 );
+CREATE TABLE IF NOT EXISTS fishing_sessions(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at REAL NOT NULL,
+    ended_at REAL,
+    mode TEXT NOT NULL DEFAULT 'semi',
+    catches INTEGER NOT NULL DEFAULT 0,
+    fails INTEGER NOT NULL DEFAULT 0,
+    stop_reason TEXT,
+    route_id TEXT
+);
+CREATE TABLE IF NOT EXISTS fishing_catches(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL,
+    ts REAL NOT NULL,
+    fish_name TEXT,
+    fish_size TEXT,
+    minigame TEXT,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    duration_s REAL,
+    success INTEGER NOT NULL DEFAULT 1
+);
 """
 
 
@@ -187,6 +208,54 @@ class Store:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM observations ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
+    # ---------- fishing ----------
+    def start_fishing_session(self, mode="semi") -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO fishing_sessions(started_at, mode) VALUES(?,?)",
+                (time.time(), mode))
+            self._conn.commit()
+            return cur.lastrowid
+
+    def end_fishing_session(self, sid, stop_reason):
+        with self._lock:
+            self._conn.execute(
+                "UPDATE fishing_sessions SET ended_at=?, stop_reason=? WHERE id=?",
+                (time.time(), stop_reason, sid))
+            self._conn.commit()
+
+    def add_fishing_catch(self, sid, ts=None, fish_name=None, fish_size=None,
+                          minigame=None, attempts=1, duration_s=None, success=True):
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO fishing_catches(session_id, ts, fish_name, fish_size, "
+                "minigame, attempts, duration_s, success) VALUES(?,?,?,?,?,?,?,?)",
+                (sid, ts or time.time(), fish_name, fish_size, minigame, attempts,
+                 duration_s, 1 if success else 0))
+            col = "catches" if success else "fails"
+            self._conn.execute(
+                f"UPDATE fishing_sessions SET {col}={col}+1 WHERE id=?", (sid,))
+            self._conn.commit()
+
+    def get_fishing_sessions(self, limit=20):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM fishing_sessions ORDER BY id DESC LIMIT ?",
+                (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_fishing_catches(self, session_id=None, limit=50):
+        with self._lock:
+            if session_id is None:
+                rows = self._conn.execute(
+                    "SELECT * FROM fishing_catches ORDER BY id DESC LIMIT ?",
+                    (limit,)).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM fishing_catches WHERE session_id=? "
+                    "ORDER BY id DESC LIMIT ?", (session_id, limit)).fetchall()
         return [dict(r) for r in rows]
 
     # ---------- settings ----------

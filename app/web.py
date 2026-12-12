@@ -110,6 +110,54 @@ def create_app(ctx: dict, store, ferment):
         store.delete_ferment(fid)
         return {"ok": True}
 
+    # ---------- 钓鱼 ----------
+    @app.post("/api/fishing/start")
+    async def fishing_start(body: dict | None = None):
+        mode = (body or {}).get("mode") or ctx["fishing"].get("mode") or "semi"
+        if mode not in ("semi", "full"):
+            raise HTTPException(400, "mode 需为 semi 或 full")
+        ctx["fishing"]["mode"] = mode
+        store.set_setting("fishing_mode", mode)
+        ctl = ctx.get("fishing_controller")
+        if ctl:
+            ctl.start(mode)
+        return {"ok": True, "mode": mode}
+
+    @app.post("/api/fishing/stop")
+    def fishing_stop():
+        ctl = ctx.get("fishing_controller")
+        if ctl:
+            ctl.stop()
+        return {"ok": True}
+
+    @app.post("/api/fishing/estop")
+    def fishing_estop():
+        ctl = ctx.get("fishing_controller")
+        if ctl:
+            ctl.estop()
+        return {"ok": True}
+
+    @app.post("/api/fishing/mode")
+    async def fishing_mode(body: dict):
+        mode = str(body.get("mode", "observe"))
+        if mode not in ("observe", "semi", "full"):
+            raise HTTPException(400, "mode 需为 observe/semi/full")
+        ctx["fishing"]["mode"] = mode
+        store.set_setting("fishing_mode", mode)
+        ctl = ctx.get("fishing_controller")
+        if ctl:
+            ctl.set_mode(mode)
+        return {"ok": True, "mode": mode}
+
+    @app.get("/api/fishing/stats")
+    def fishing_stats():
+        ctl = ctx.get("fishing_controller")
+        return {
+            "controller": ctl.stats() if ctl else None,
+            "sessions": store.get_fishing_sessions(20),
+            "catches": store.get_fishing_catches(limit=50),
+        }
+
     # ---------- 调试 ----------
     @app.get("/api/debug")
     def debug():
@@ -135,7 +183,15 @@ def create_app(ctx: dict, store, ferment):
         if "fishing_enabled" in body:
             ctx["fishing"]["enabled"] = bool(body["fishing_enabled"])
         if "fishing_mode" in body:
-            ctx["fishing"]["mode"] = str(body["fishing_mode"])
+            mode = str(body["fishing_mode"])
+            ctx["fishing"]["mode"] = mode
+            ctl = ctx.get("fishing_controller")
+            if ctl:
+                ctl.set_mode(mode)
+        if "fishing_max_attempts" in body:
+            ctl = ctx.get("fishing_controller")
+            if ctl:
+                ctl.max_attempts = int(body["fishing_max_attempts"])
         if "overlay_rect" in body:
             r = body["overlay_rect"]
             if (isinstance(r, (list, tuple)) and len(r) == 4

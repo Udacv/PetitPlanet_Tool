@@ -103,6 +103,7 @@ def main():
 
     print(f"\n{failures} 失败 / {len(CASES)} 用例")
     failures += check_autoeat(shots_dir, ocr)
+    failures += check_fishing()
     return 1 if failures else 0
 
 
@@ -209,6 +210,341 @@ def check_autoeat(shots_dir: Path, ocr: Ocr) -> int:
         print(f"    ✗ 无力量UI误读: s={eat2.last_strength_raw!r} m={eat2.last_meal_raw!r}")
 
     print(f"[{'PASS' if ok else 'FAIL'}] 自动吃饭离线（不误按/兜底按/验证重试/力量恢复取消/无UI不读）")
+    return 0 if ok else 1
+
+
+def check_fishing() -> int:
+    """钓鱼控制器离线验证：伪时钟+伪注入+伪视觉+伪存储，绝不发送真实输入。
+
+    覆盖计划验收点：高级红→松/白→按（最小保持≥180ms）、普通持续按住、
+    失败重试→超限停止、力量0让位→没饭停止、急停/前台丢失/父态切换/物理
+    光标接管全部 release、Arbiter 互斥、会话/渔获入库。
+    """
+    from app.fishing import FishingController
+    from app.input import Arbiter
+
+    class Clock:
+        def __init__(self):
+            self.t = 0.0
+
+        def time(self):
+            return self.t
+
+        def advance(self, dt):
+            self.t += dt
+
+    class StubVision:
+        def __init__(self):
+            self.cur_view = "overhead"
+            self.badge = False
+            self.line = None
+            self.settle = False
+
+        def view(self, frame):
+            return self.cur_view
+
+        def detect_fish(self, frame):
+            return []
+
+        def bite_badge(self, frame):
+            return (10, 10, 60, 60) if self.badge else None
+
+        def line_state(self, frame):
+            return self.line
+
+        def settlement(self, frame):
+            return self.settle
+
+        def reticle(self, frame):
+            return None
+
+    class StubInjector:
+        def __init__(self, clock):
+            self.clock = clock
+            self.events = []
+            self.left_held = False
+            self.release_count = 0
+
+        def _ev(self, op):
+            self.events.append((round(self.clock.time(), 1), op))
+
+        def left_down(self):
+            if not self.left_held:
+                self._ev("down")
+            self.left_held = True
+            return True
+
+        def left_up(self):
+            if self.left_held:
+                self._ev("up")
+            self.left_held = False
+            return True
+
+        def release_all(self):
+            self.release_count += 1
+            if self.left_held:
+                self._ev("up")
+            self.left_held = False
+
+        def key_down(self, s):
+            return True
+
+        def key_up(self, s):
+            return True
+
+        def key_tap(self, s, hold_ms=180):
+            return True
+
+        def move_absolute(self, x, y):
+            return True
+
+        def move_relative(self, dx, dy):
+            return True
+
+    class StubStore:
+        def __init__(self):
+            self.obs = []
+            self.catches = []
+            self.started = 0
+            self.ended = []
+
+        def add_observation(self, k, v):
+            self.obs.append((k, v))
+
+        def start_fishing_session(self, mode):
+            self.started += 1
+            return self.started
+
+        def end_fishing_session(self, sid, reason):
+            self.ended.append((sid, reason))
+
+        def add_fishing_catch(self, sid, **kw):
+            self.catches.append(kw)
+
+    frame = object()
+    ok = True
+
+    def fail(msg):
+        nonlocal ok
+        ok = False
+        print(f"    ✗ {msg}")
+
+    def build(clock, vis, inj, store, **over):
+        kw = dict(vision=vis, injector=inj, arbiter=Arbiter(), store=store,
+                  enabled=lambda: True, mode=lambda: "semi", paused=lambda: False,
+                  parent_state=lambda: "IDLE", strength=lambda: None, meal=lambda: None,
+                  max_attempts=3, fps=8, clock=clock.time,
+                  cursor_pos=lambda: (500, 500), ocr=None)
+        kw.update(over)
+        return FishingController(**kw)
+
+    def run(ctl, clock, n=1):
+        for _ in range(n):
+            clock.advance(0.2)
+            ctl.tick(frame)
+
+    def bite_sequence(ctl, clock, vis):
+        vis.cur_view = "overhead"
+        vis.badge = True
+        vis.settle = False
+        run(ctl, clock, 2)   # 徽章稳定 2 帧 → 接管
+
+    # ---- 1) 高级小游戏：红→松 / 白→按，最小保持≥180ms，结算记录 ----
+    clock, vis, inj, store = Clock(), StubVision(), StubInjector(Clock()), StubStore()
+    inj.clock = clock
+    ctl = build(clock, vis, inj, store)
+    ctl.start("semi")
+    bite_sequence(ctl, clock, vis)
+    if ctl.state != "REEL_NORMAL" or inj.events != [(0.4, "down")]:
+        fail(f"高级用例接管失败: state={ctl.state} events={inj.events}")
+    vis.cur_view = "horizon"
+    vis.badge = False
+    vis.line = "white"
+    run(ctl, clock, 3)
+    vis.line = "red"
+    run(ctl, clock, 3)      # 红 2 帧→升高级，第 3 帧松
+    vis.line = "white"
+    run(ctl, clock, 2)      # 白 2 帧→按
+    vis.line = "red"
+    run(ctl, clock, 2)      # 红 2 帧→松
+    if ctl.state != "REEL_ADVANCED" or ctl.minigame != "advanced":
+        fail(f"高级用例未升级: state={ctl.state} minigame={ctl.minigame}")
+    if inj.events != [(0.4, "down"), (1.6, "up"), (2.0, "down"), (2.4, "up")]:
+        fail(f"高级用例节奏不对: events={inj.events}")
+    for (t1, op1), (t2, op2) in zip(inj.events, inj.events[1:]):
+        if t2 - t1 < 0.18:
+            fail(f"最小保持不足: {t2 - t1}s @ {inj.events}")
+    vis.settle = True
+    run(ctl, clock, 1)      # 结算 → 松+记录
+    vis.settle = False
+    run(ctl, clock, 3)      # 横幅消失稳定 3 帧 → 回待机
+    if ctl.state != "IDLE_READY" or ctl.attempts != 0:
+        fail(f"高级用例未回待机: state={ctl.state} attempts={ctl.attempts}")
+    if not store.catches or not store.catches[-1]["success"] or \
+            store.catches[-1]["minigame"] != "advanced":
+        fail(f"高级用例渔获未记录: {store.catches}")
+
+    # ---- 2) 普通小游戏：持续按住直到结算 ----
+    clock, vis, inj, store = Clock(), StubVision(), StubInjector(Clock()), StubStore()
+    inj.clock = clock
+    ctl = build(clock, vis, inj, store)
+    ctl.start("semi")
+    bite_sequence(ctl, clock, vis)
+    vis.cur_view = "horizon"
+    vis.badge = False
+    vis.line = "white"
+    run(ctl, clock, 6)      # 线恒白：保持按住，无松按事件
+    if len(inj.events) != 1 or inj.events[0][1] != "down":
+        fail(f"普通用例中途松按: events={inj.events}")
+    vis.settle = True
+    run(ctl, clock, 1)
+    if ctl.minigame != "normal" or not store.catches[-1]["success"]:
+        fail(f"普通用例结算类型错: minigame={ctl.minigame} catches={store.catches}")
+    vis.settle = False
+    run(ctl, clock, 3)
+    if ctl.state != "IDLE_READY":
+        fail(f"普通用例未回待机: state={ctl.state}")
+
+    # ---- 3) 失败重试：同鱼 3 次失败 → STOPPED(fail_attempts) ----
+    clock, vis, inj, store = Clock(), StubVision(), StubInjector(Clock()), StubStore()
+    inj.clock = clock
+    ctl = build(clock, vis, inj, store)
+    ctl.start("semi")
+    for i in range(3):
+        bite_sequence(ctl, clock, vis)
+        vis.cur_view = "horizon"
+        vis.badge = False
+        vis.line = "white"
+        run(ctl, clock, 2)
+        vis.cur_view = "overhead"
+        vis.line = None
+        clock.advance(3.0)  # 越过镜头过渡宽限期 → 脱钩
+        run(ctl, clock, 1)
+        if i < 2 and ctl.state != "IDLE_READY":
+            fail(f"失败第{i+1}次未回待机: state={ctl.state}")
+    if ctl.state != "STOPPED" or ctl.stopped_reason != "fail_attempts":
+        fail(f"3 次失败未停止: state={ctl.state} reason={ctl.stopped_reason}")
+    if inj.release_count < 1 or store.ended[-1][1] != "fail_attempts":
+        fail(f"失败停止未释放/未结会话: rel={inj.release_count} ended={store.ended}")
+    if len([c for c in store.catches if not c["success"]]) != 3:
+        fail(f"失败渔获记录数不对: {store.catches}")
+
+    # ---- 4) 急停：立即释放 + STOPPED(estop) ----
+    clock, vis, inj, store = Clock(), StubVision(), StubInjector(Clock()), StubStore()
+    inj.clock = clock
+    ctl = build(clock, vis, inj, store)
+    ctl.start("semi")
+    bite_sequence(ctl, clock, vis)
+    vis.cur_view = "horizon"
+    vis.badge = False
+    vis.line = "white"
+    run(ctl, clock, 1)
+    ctl.estop()
+    if inj.release_count < 1 or inj.left_held:
+        fail(f"急停未立即释放: rel={inj.release_count} held={inj.left_held}")
+    run(ctl, clock, 1)
+    if ctl.state != "STOPPED" or ctl.stopped_reason != "estop":
+        fail(f"急停落状态错: state={ctl.state} reason={ctl.stopped_reason}")
+
+    # ---- 5) 前台丢失：STOPPED(foreground) + 释放 ----
+    flags = {"p": False}
+    clock, vis, inj, store = Clock(), StubVision(), StubInjector(Clock()), StubStore()
+    inj.clock = clock
+    ctl = build(clock, vis, inj, store, paused=lambda: flags["p"])
+    ctl.start("semi")
+    bite_sequence(ctl, clock, vis)
+    flags["p"] = True
+    run(ctl, clock, 1)
+    if ctl.state != "STOPPED" or ctl.stopped_reason != "foreground" or inj.release_count < 1:
+        fail(f"前台丢失处理错: state={ctl.state} reason={ctl.stopped_reason} rel={inj.release_count}")
+
+    # ---- 6) 父态切换：STOPPED(parent_state) + 释放 ----
+    flags = {"s": "IDLE"}
+    clock, vis, inj, store = Clock(), StubVision(), StubInjector(Clock()), StubStore()
+    inj.clock = clock
+    ctl = build(clock, vis, inj, store, parent_state=lambda: flags["s"])
+    ctl.start("semi")
+    bite_sequence(ctl, clock, vis)
+    flags["s"] = "COOKING_UI"
+    run(ctl, clock, 1)
+    if ctl.state != "STOPPED" or ctl.stopped_reason != "parent_state" or inj.release_count < 1:
+        fail(f"父态切换处理错: state={ctl.state} reason={ctl.stopped_reason} rel={inj.release_count}")
+
+    # ---- 7) 力量 0：让位 WAIT_EAT → 恢复；没饭持续 → STOPPED(no_food) ----
+    vals = {"s": None, "m": None}
+    clock, vis, inj, store = Clock(), StubVision(), StubInjector(Clock()), StubStore()
+    inj.clock = clock
+    ctl = build(clock, vis, inj, store, strength=lambda: vals["s"], meal=lambda: vals["m"])
+    ctl.start("semi")
+    bite_sequence(ctl, clock, vis)
+    vis.cur_view = "horizon"
+    vis.badge = False
+    vis.line = "white"
+    vals["s"] = 0
+    run(ctl, clock, 1)
+    if ctl.state != "WAIT_EAT" or inj.left_held:
+        fail(f"力量0未让位: state={ctl.state} held={inj.left_held}")
+    vals["s"] = 5
+    run(ctl, clock, 1)
+    if ctl.state != "REEL_NORMAL":
+        fail(f"力量恢复未回到收线: state={ctl.state}")
+    vals["s"] = 0
+    vals["m"] = 0
+    run(ctl, clock, 1)
+    if ctl.state != "WAIT_EAT":
+        fail(f"没饭力量0未进 WAIT_EAT: state={ctl.state}")
+    clock.advance(10.2)
+    run(ctl, clock, 1)
+    if ctl.state != "STOPPED" or ctl.stopped_reason != "no_food":
+        fail(f"没饭未停止: state={ctl.state} reason={ctl.stopped_reason}")
+
+    # ---- 8) 物理光标移动：USER_TAKEOVER + 释放（宽限期内重锚定不误判） ----
+    cur = [500, 500]
+    clock, vis, inj, store = Clock(), StubVision(), StubInjector(Clock()), StubStore()
+    inj.clock = clock
+    ctl = build(clock, vis, inj, store, cursor_pos=lambda: (cur[0], cur[1]))
+    ctl.start("semi")
+    bite_sequence(ctl, clock, vis)
+    vis.cur_view = "horizon"
+    vis.badge = False
+    vis.line = "white"
+    cur[0] = 600            # 宽限期内大位移：重锚定，不判接管
+    run(ctl, clock, 1)
+    if ctl.state != "REEL_NORMAL":
+        fail(f"宽限期光标重锚定误判: state={ctl.state}")
+    clock.advance(2.0)      # 越过 1.5s 宽限期
+    cur[0] = 680            # 再移 80px
+    run(ctl, clock, 1)
+    if ctl.state != "USER_TAKEOVER" or inj.release_count < 1 or inj.left_held:
+        fail(f"物理接管未触发: state={ctl.state} rel={inj.release_count} held={inj.left_held}")
+
+    # ---- 9) Arbiter 互斥：autoeat 持锁时接管失败，释放后重试成功 ----
+    clock, vis, inj, store = Clock(), StubVision(), StubInjector(Clock()), StubStore()
+    inj.clock = clock
+    arb = Arbiter()
+    ctl = build(clock, vis, inj, store)
+    ctl.arbiter = arb
+    ctl.start("semi")
+    arb.acquire("autoeat")
+    bite_sequence(ctl, clock, vis)
+    if ctl.state != "IDLE_READY" or inj.events:
+        fail(f"持锁时仍接管: state={ctl.state} events={inj.events}")
+    arb.release("autoeat")
+    run(ctl, clock, 1)
+    if ctl.state != "REEL_NORMAL" or inj.events != [(round(clock.t, 1), "down")]:
+        fail(f"释放后未接管: state={ctl.state} events={inj.events}")
+
+    # ---- 10) autoeat 侧互斥：fishing 持锁时 _press 拒绝且不发真实键 ----
+    from app.autoeat import AutoEat
+    arb2 = Arbiter()
+    arb2.acquire("fishing")
+    eat = AutoEat(ocr=None, store=StubStore(), enabled=lambda: True, arbiter=arb2)
+    if eat._press(0.0, 3) is not False:
+        fail("fishing 持锁时 autoeat._press 未拒绝")
+    arb2.release("fishing")
+
+    print(f"[{'PASS' if ok else 'FAIL'}] 钓鱼控制器离线（高级节奏/普通按住/失败/急停/前台/父态/"
+          f"力量让位/光标接管/互斥）")
     return 0 if ok else 1
 
 

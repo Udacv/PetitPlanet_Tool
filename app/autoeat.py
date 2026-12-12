@@ -1,73 +1,42 @@
-"""自动吃饭：力量归零且有饭时模拟按一次 Z（项目唯一授权的模拟输入）。
+"""自动吃饭：力量归零且有饭时模拟按一次 Z。
 
 触发条件（全部满足）：
 - 用户已开启该功能（网页设置，默认关）
 - 状态机处于 IDLE（世界内，非菜单）
+- 钓鱼收线中不按（Arbiter 互斥 + reel_active 门控）
 - 连续多帧力量数字为 0 且饭量徽章 > 0
 - 距上次按键超过冷却时间
 游戏非前台时主循环不会走到这里（capture.paused 门控），不会误按到别的窗口。
+模拟输入统一走 app.input.Injector，授权范围见 app/input.py。
 """
-import ctypes
 import re
 import time
-from ctypes import wintypes
 
+from .input import SCANCODES, Injector
 from .vision import roi as roi_mod
 
-SCAN_Z = 0x2C
-KEYEVENTF_KEYUP = 0x0002
-KEYEVENTF_SCANCODE = 0x0008
+SCAN_Z = SCANCODES["Z"]
 _DIGIT_RE = re.compile(r"\d+")
 
-
-class _KEYBDINPUT(ctypes.Structure):
-    _fields_ = [("wVk", wintypes.WORD),
-                ("wScan", wintypes.WORD),
-                ("dwFlags", wintypes.DWORD),
-                ("time", wintypes.DWORD),
-                ("dwExtraInfo", ctypes.c_void_p)]
-
-
-class _MOUSEINPUT(ctypes.Structure):
-    _fields_ = [("dx", wintypes.LONG),
-                ("dy", wintypes.LONG),
-                ("mouseData", wintypes.DWORD),
-                ("dwFlags", wintypes.DWORD),
-                ("time", wintypes.DWORD),
-                ("dwExtraInfo", ctypes.c_void_p)]
-
-
-class _INPUT(ctypes.Structure):
-    class _U(ctypes.Union):
-        # MOUSEINPUT(32 字节) 撑起联合体：x64 上 INPUT 必须恰为 40 字节，
-        # 否则 SendInput 一律失败(ERROR_INVALID_PARAMETER)，按键发不出去
-        _fields_ = [("ki", _KEYBDINPUT), ("mi", _MOUSEINPUT)]
-    _anonymous_ = ("u",)
-    _fields_ = [("type", wintypes.DWORD), ("u", _U)]
+_shared_injector = Injector()
 
 
 def send_z() -> bool:
-    user32 = ctypes.windll.user32
-    # 游戏只认扫描码：实测纯 VK 注入被完全忽略（力量0饭3按VK无反应，
-    # 同样条件带 KEYEVENTF_SCANCODE+扫描码0x2C 则立即吃上，力量恢复40饭变2）
-    down = _INPUT(type=1, ki=_KEYBDINPUT(0, SCAN_Z, KEYEVENTF_SCANCODE, 0, None))
-    up = _INPUT(type=1, ki=_KEYBDINPUT(0, SCAN_Z, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP, 0, None))
-    n1 = user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(_INPUT))
-    # 游戏输入轮询周期约 100ms，短按(60ms)会整个落在轮询间隙被漏掉；
-    # 实测 150ms 长按能稳定触发吃饭动画，取 180ms 留余量
-    time.sleep(0.18)
-    n2 = user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(_INPUT))
-    return n1 == 1 and n2 == 1
+    """薄封装：保持 replay monkeypatch 点不变。"""
+    return _shared_injector.key_tap(SCAN_Z, 180)
 
 
 class AutoEat:
-    def __init__(self, ocr, store, enabled, notify=None, cooldown_s=5.0, frames=3):
+    def __init__(self, ocr, store, enabled, notify=None, cooldown_s=5.0, frames=3,
+                 arbiter=None, reel_active=None):
         self.ocr = ocr
         self.store = store
         self._enabled = enabled
         self.notify = notify
         self.cooldown_s = cooldown_s
         self.frames = frames
+        self.arbiter = arbiter
+        self._reel_active = reel_active
         self._zero_streak = 0
         self._last_press = 0.0
         self._armed_at = None
@@ -108,6 +77,11 @@ class AutoEat:
             self._verify_at = None
             self._retry_left = 0
             return False
+        # 钓鱼收线/结算中禁按 Z：此时按 Z 打断收线且力量耗尽由钓鱼侧让位处理
+        if self._reel_active is not None and self._reel_active():
+            self._zero_streak = 0
+            self._armed_at = None
+            return False
         now = time.time()
         self.last_strength_raw = self._read_strength(frame)
         self.last_meal_raw = self._read_meal(frame)
@@ -146,8 +120,10 @@ class AutoEat:
                 self.store.add_observation(
                     "auto_eat", f"饭量 {self._press_meal}→{meal}，已吃上，停止重试")
             else:
-                self._retry_left -= 1
-                return self._press(now, self._last_meal)
+                sent = self._press(now, self._last_meal)
+                if sent:
+                    self._retry_left -= 1
+                return sent
             return False
 
         if strength == 0 and meal is not None and meal > 0:
@@ -171,16 +147,23 @@ class AutoEat:
         return False
 
     def _press(self, now, meal):
-        self._armed_at = None
-        self._zero_streak = 0
-        self._last_press = now
-        self.last_press_at = now
-        self._verify_at = now
-        self._press_meal = meal if meal is not None else self._last_meal
-        sent = send_z()
-        self.store.add_observation(
-            "auto_eat",
-            f"力量归零 饭x{meal} 已按Z" if sent else f"力量归零 饭x{meal} 按Z失败")
-        if sent and self.notify:
-            self.notify("自动吃饭：力量归零，已按 Z")
-        return True
+        # 与钓鱼输入互斥：拿不到锁说明钓鱼正在注入，保留武装状态下次再试
+        if self.arbiter is not None and not self.arbiter.acquire("autoeat", timeout=0):
+            return False
+        try:
+            self._armed_at = None
+            self._zero_streak = 0
+            self._last_press = now
+            self.last_press_at = now
+            self._verify_at = now
+            self._press_meal = meal if meal is not None else self._last_meal
+            sent = send_z()
+            self.store.add_observation(
+                "auto_eat",
+                f"力量归零 饭x{meal} 已按Z" if sent else f"力量归零 饭x{meal} 按Z失败")
+            if sent and self.notify:
+                self.notify("自动吃饭：力量归零，已按 Z")
+            return True
+        finally:
+            if self.arbiter is not None:
+                self.arbiter.release("autoeat")

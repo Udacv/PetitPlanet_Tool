@@ -280,6 +280,7 @@ def check_fishing() -> int:
             self.moves = []
             self.left_held = False
             self.release_count = 0
+            self.inject_failed = False
 
         def _ev(self, op):
             self.events.append((round(self.clock.time(), 1), op))
@@ -749,8 +750,21 @@ def check_fishing() -> int:
         fail(f"鼠标模式未配置未停止: state={ctl.state} "
              f"reason={ctl.stopped_reason}")
 
+    # ---- 19) SendInput 失效（提权丢失）：STOPPED(inject_failed) + 释放 ----
+    clock, vis, inj, store = Clock(), StubVision(), StubInjector(Clock()), StubStore()
+    inj.clock = clock
+    ctl = build(clock, vis, inj, store)
+    ctl.start("semi")
+    bite_sequence(ctl, clock, vis)
+    inj.inject_failed = True
+    run(ctl, clock, 1)
+    if ctl.state != "STOPPED" or ctl.stopped_reason != "inject_failed" \
+            or inj.release_count < 1:
+        fail(f"注入失效未停止: state={ctl.state} "
+             f"reason={ctl.stopped_reason} rel={inj.release_count}")
+
     print(f"[{'PASS' if ok else 'FAIL'}] 钓鱼控制器离线（高级节奏/普通按住/失败/急停/前台/父态/"
-          f"力量让位/光标接管/互斥/全自动路线/抛竿/卡住恢复/水缘/上限）")
+          f"力量让位/光标接管/互斥/全自动路线/抛竿/卡住恢复/水缘/上限/注入失效）")
     return 0 if ok else 1
 
 

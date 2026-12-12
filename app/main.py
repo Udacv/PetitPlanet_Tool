@@ -131,6 +131,7 @@ class Assistant:
         self.tray = Tray(on_open=self._open_console,
                          on_toggle_pause=self._toggle_pause,
                          on_quit=self.request_quit,
+                         on_stop_fishing=self._tray_stop_fishing,
                          icon_path=str(data_dir / "icon.ico"))
         self.ferment = FermentManager(self.store, notify=self.tray.notify,
                                       lead_s=float(self.cfg["notify_lead_s"] or 0))
@@ -243,6 +244,9 @@ class Assistant:
         self.ctx["paused_override"] = not self.ctx.get("paused_override")
         self.store.set_setting("paused_override", self.ctx["paused_override"])
         self.tray.notify("识别已暂停" if self.ctx["paused_override"] else "识别已恢复")
+
+    def _tray_stop_fishing(self):
+        self.fishing_controller.stop()
 
     def request_quit(self):
         self.exit_event.set()

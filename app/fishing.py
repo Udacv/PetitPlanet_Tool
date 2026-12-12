@@ -245,6 +245,10 @@ class FishingController:
         if not self._enabled() or self._mode() not in ("semi", "full"):
             self._stop_with("disabled")
             return self.stats()
+        if getattr(self.injector, "inject_failed", False):
+            # SendInput 返回 0（提权丢失/UIPI）：注入已失效，安全停止
+            self._stop_with("inject_failed")
+            return self.stats()
         if self.state != WAIT_EAT and self._strength() == 0:
             self._enter_wait_eat(now, self.state)
             return self.stats()

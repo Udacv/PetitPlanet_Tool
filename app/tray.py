@@ -14,11 +14,13 @@ WM_COMMAND = 0x0111
 
 
 class Tray:
-    def __init__(self, on_open=None, on_toggle_pause=None, on_quit=None, icon_path=None):
+    def __init__(self, on_open=None, on_toggle_pause=None, on_quit=None,
+                 on_stop_fishing=None, icon_path=None):
         self.q = queue.Queue()
         self.on_open = on_open or (lambda: None)
         self.on_toggle_pause = on_toggle_pause or (lambda: None)
         self.on_quit = on_quit or (lambda: None)
+        self.on_stop_fishing = on_stop_fishing or (lambda: None)
         self.icon_path = icon_path
         self._thread = None
         self._stop = threading.Event()
@@ -72,8 +74,9 @@ class Tray:
         menu = win32gui.CreatePopupMenu()
         win32gui.AppendMenu(menu, win32con.MF_STRING, 1, "打开控制台")
         win32gui.AppendMenu(menu, win32con.MF_STRING, 2, "暂停 / 恢复识别")
+        win32gui.AppendMenu(menu, win32con.MF_STRING, 3, "停止钓鱼")
         win32gui.AppendMenu(menu, win32con.MF_SEPARATOR, 0, "")
-        win32gui.AppendMenu(menu, win32con.MF_STRING, 3, "退出")
+        win32gui.AppendMenu(menu, win32con.MF_STRING, 4, "退出")
         x, y = win32gui.GetCursorPos()
         win32gui.SetForegroundWindow(self._hwnd)
         win32gui.TrackPopupMenu(menu, win32con.TPM_LEFTALIGN | win32con.TPM_RIGHTBUTTON,
@@ -93,6 +96,8 @@ class Tray:
             elif wparam == 2:
                 self.on_toggle_pause()
             elif wparam == 3:
+                self.on_stop_fishing()
+            elif wparam == 4:
                 self.on_quit()
             return 0
         if msg == win32con.WM_CLOSE:

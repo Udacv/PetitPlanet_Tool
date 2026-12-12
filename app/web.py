@@ -254,6 +254,10 @@ def create_app(ctx: dict, store, ferment, data_dir=None):
             ctl = ctx.get("fishing_controller")
             if ctl:
                 ctl.minute_limit = float(body["fishing_max_minutes"])
+        if "fishing_mouse_mode" in body:
+            ctl = ctx.get("fishing_controller")
+            if ctl:
+                ctl.mouse_mode = str(body["fishing_mouse_mode"] or "")
         if "overlay_rect" in body:
             r = body["overlay_rect"]
             if (isinstance(r, (list, tuple)) and len(r) == 4

@@ -27,8 +27,9 @@ binaries += collect_dynamic_libs("onnxruntime")
 hiddenimports += ["onnxruntime", "onnxruntime.capi", "onnxruntime.capi._pybind_state"]
 
 datas += [
-    (os.path.join(ROOT, "data"), "data"),        # recipes.yaml / icon.ico（运行时可写：assistant.db、debug/）
+    (os.path.join(ROOT, "data"), "data"),        # recipes.yaml / fishing calib+route+模板 / icon.ico
     (os.path.join(ROOT, "app", "static"), "app/static"),
+    (os.path.join(ROOT, "scripts"), "scripts"),  # record_route.py（网页录制按钮，用系统 python 跑）
 ]
 
 UNUSED_QT = [
